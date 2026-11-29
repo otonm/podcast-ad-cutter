@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import logging
 import re
+import time
 from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1208,3 +1210,33 @@ async def test_non_integer_indices_are_dropped() -> None:
     (_, detections, _), _ = await _detect(_minute_segments(9), {0: [reply]})
     assert [d.indices for d in detections] == [[6, 7]]
     assert all(type(i) is int for d in detections for i in d.indices)
+
+
+async def test_stop_during_rate_limit_wait_aborts_without_calling_again() -> None:
+    """A graceful stop must not sit out a rate-limit wait (up to 105 s) and call the LLM again."""
+    stop = asyncio.Event()
+    fake, calls = _scripted({0: [_rate_limit_error(), _ads([2, 3])]})
+    detector = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk", stop_event=stop)
+    asyncio.get_running_loop().call_later(0.05, stop.set)
+    started = time.monotonic()
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector._RATE_LIMIT_WAITS_S", (5,)),
+        pytest.raises(AdDetectionError) as exc_info,
+    ):
+        await detector.detect("ep-1", _minute_segments(5), _TOPIC)
+    assert time.monotonic() - started < 1.0
+    assert len(calls) == 1
+    assert "stopped during a rate-limit wait" in exc_info.value.message
+
+
+async def test_rate_limit_wait_with_unset_stop_event_resends() -> None:
+    fake, calls = _scripted({0: [_rate_limit_error(), _ads([2, 3])]})
+    detector = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk", stop_event=asyncio.Event())
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector._RATE_LIMIT_WAITS_S", (0.01,)),
+    ):
+        _, detections, _ = await detector.detect("ep-1", _minute_segments(5), _TOPIC)
+    assert len(calls) == 2
+    assert [d.indices for d in detections] == [[2, 3]]

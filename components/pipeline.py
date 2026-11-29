@@ -176,6 +176,7 @@ class Pipeline:
             api_key=getattr(config.credentials, PROVIDER_KEY_MAP[ad_cfg.provider]),
             context_window=ad_cfg.context_window,
             params=ad_cfg.params,
+            stop_event=stop_event,
         )
 
         # ── Post-processing components ─────────────────────────────────────────

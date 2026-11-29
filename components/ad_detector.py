@@ -284,6 +284,7 @@ class AdDetector:
         max_retries: int = 3,
         context_window: int | None = None,
         params: dict[str, Any] | None = None,
+        stop_event: asyncio.Event | None = None,
     ) -> None:
         self._provider = provider
         self._model = model
@@ -292,6 +293,7 @@ class AdDetector:
         self._max_retries = max_retries
         self._context_window = context_window
         self._params: dict[str, Any] = params or {}
+        self._stop_event = stop_event  # a graceful stop ends rate-limit waits early
         self._unsupported_params: set[str] = set()
         self._reasoning_supported = litellm.supports_reasoning(self._model_id)
         if not self._reasoning_supported:
@@ -410,12 +412,25 @@ class AdDetector:
                     msg = f"litellm.acompletion rate-limited for '{guid}' after {len(_RATE_LIMIT_WAITS_S)} waits: {exc}"
                     raise AdDetectionError(msg) from exc
                 logger.warning(f"Ad detection for '{guid}' rate-limited; resending in {wait_s}s")
-                await asyncio.sleep(wait_s)
+                if await self._wait_or_stop(wait_s):
+                    msg = f"Ad detection for '{guid}' stopped during a rate-limit wait"
+                    raise AdDetectionError(msg) from exc
             except Exception as exc:
                 msg = f"litellm.acompletion failed for '{guid}': {exc}"
                 raise AdDetectionError(msg) from exc
         msg = f"Ad detection failed for '{guid}': unreachable"  # pragma: no cover
         raise AdDetectionError(msg)  # pragma: no cover
+
+    async def _wait_or_stop(self, seconds: float) -> bool:
+        """Wait ``seconds``; return True early if a stop was requested meanwhile."""
+        if self._stop_event is None:
+            await asyncio.sleep(seconds)
+            return False
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), seconds)
+        except TimeoutError:
+            return False
+        return True
 
     def _parse_response(self, content: str, guid: str) -> list[AdSegmentDetection]:
         data = json.loads(content)

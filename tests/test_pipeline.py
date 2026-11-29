@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -1494,6 +1495,7 @@ async def test_pipeline_constructs_ad_detector() -> None:
         api_key="sk-openai-test",
         context_window=None,
         params=config.app.models.ad_detection.params,
+        stop_event=None,
     )
 
 
@@ -4134,3 +4136,11 @@ async def test_guard1b_discards_unreadable_cached_audio(tmp_path: Path) -> None:
 
     assert not cached.exists()
     mocks[8].return_value.download.assert_awaited_once()
+
+
+def test_pipeline_passes_stop_event_to_ad_detector() -> None:
+    config, _, _ = _branch_config(MagicMock())
+    stop = asyncio.Event()
+    with patch("components.pipeline.AdDetector") as m_detector:
+        Pipeline(config, stop_event=stop)
+    assert m_detector.call_args.kwargs["stop_event"] is stop
