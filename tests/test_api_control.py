@@ -20,7 +20,7 @@ from api.server import create_app
 from components.feed_publisher import FeedPublisher
 from database.connection import Database
 from database.episode_store import EpisodeStore
-from models.feed import Episode
+from models.feed import Episode, PublisherInput
 
 
 def _fake_create_task(coro: Coroutine[Any, Any, Any]) -> MagicMock:
@@ -406,6 +406,7 @@ def _make_db_patch(
     mock_store_instance.reset_episode = AsyncMock(return_value=reset_episode_return)
     mock_store_instance.unskip_episode = AsyncMock(return_value=unskip_episode_return)
     mock_store_instance.get_episode_location = AsyncMock(return_value=None)
+    mock_store_instance.get_episode_url = AsyncMock(return_value=None)
 
     import contextlib
 
@@ -728,3 +729,28 @@ class TestOutputFileRemoval:
             resp = await client.post("/api/v1/episodes/g1/reprocess?stage=edit")
             assert resp.status == 200
         assert not f.exists()
+
+
+class TestReprocessFeed:
+    async def test_reprocess_points_published_feed_at_source(self, tmp_path) -> None:
+        """Between a reprocess and the next run the feed must not serve the deleted output file."""
+        await _seed_episode(tmp_path)
+        output_dir = tmp_path / "output"
+        publisher = FeedPublisher(output_dir)
+        await publisher.publish(PublisherInput(
+            base_url="http://localhost", title="My Show",
+            episodes=[Episode(guid="g1", url="https://src.example/ep.mp3", title="Ep", pub_date=_PUB)],
+            pub_date=_PUB, last_build_date=_PUB,
+        ))
+        await publisher.update_episode_url("My Show", "g1", "http://localhost/my-show/out.mp3", length=10)
+        async with Database(tmp_path / "data.db") as db:
+            await EpisodeStore(db.conn).update_episode_url("g1", "http://localhost/my-show/out.mp3", 10)
+        _cut_file(tmp_path)
+
+        async with TestClient(TestServer(_real_db_app(tmp_path))) as client:
+            resp = await client.post("/api/v1/episodes/g1/reprocess?stage=edit")
+            assert resp.status == 200
+
+        feed = (output_dir / "my-show.rss").read_text(encoding="utf-8")
+        assert 'url="https://src.example/ep.mp3"' in feed
+        assert "out.mp3" not in feed

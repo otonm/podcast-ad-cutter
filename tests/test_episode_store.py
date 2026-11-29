@@ -804,3 +804,51 @@ async def test_save_episodes_keeps_output_duration_of_processed_episode(
         result = await store.get_episodes_for_feed("My Podcast", limit=10)
 
     assert next(e for e in result if e.guid == "guid-1").duration == "3245"
+
+
+@pytest.mark.parametrize("stage", ["transcribe", "topic", "ad-detect", "edit"])
+async def test_reset_from_any_stage_points_episode_at_source(db_path: Path, stage: str) -> None:
+    """Every reprocess deletes the output file, so no stage may keep the URL pointing at it."""
+    guid = "ep-partial-reset"
+    async with Database(db_path) as db:
+        await _insert_episode_row(
+            db.conn, guid, url="https://local/processed.mp3", source_url="https://cdn.example.com/ep.mp3",
+        )
+        assert await EpisodeStore(db.conn).reset_episode(guid, from_stage=stage) is True
+        cursor = await db.conn.execute("SELECT url FROM episodes WHERE guid = ?", (guid,))
+        row = await cursor.fetchone()
+    assert row == ("https://cdn.example.com/ep.mp3",)
+
+
+async def test_reset_keeps_url_when_source_url_is_unknown(db_path: Path) -> None:
+    """Rows from before source_url existed hold ''; an empty enclosure would be worse than a stale one."""
+    guid = "ep-legacy"
+    async with Database(db_path) as db:
+        await _insert_episode_row(db.conn, guid, url="https://local/processed.mp3", source_url="")
+        await EpisodeStore(db.conn).reset_episode(guid, from_stage="edit")
+        cursor = await db.conn.execute("SELECT url FROM episodes WHERE guid = ?", (guid,))
+        row = await cursor.fetchone()
+    assert row == ("https://local/processed.mp3",)
+
+
+async def test_save_episodes_restores_source_length_after_reset(
+    db_path: Path, episodes: list[Episode]
+) -> None:
+    async with Database(db_path) as db:
+        store = EpisodeStore(db.conn)
+        await store.save_episodes("My Podcast", episodes)
+        await store.update_episode_url("guid-1", "https://local/p.mp3", 999, duration="3245")
+        await store.reset_episode("guid-1", from_stage="edit")
+        await store.save_episodes("My Podcast", episodes)
+        result = await store.get_episodes_for_feed("My Podcast", limit=10)
+
+    ep1 = next(e for e in result if e.guid == "guid-1")
+    assert (ep1.url, ep1.length, ep1.duration) == (episodes[0].url, episodes[0].length, episodes[0].duration)
+
+
+async def test_get_episode_url(db_path: Path, episodes: list[Episode]) -> None:
+    async with Database(db_path) as db:
+        store = EpisodeStore(db.conn)
+        await store.save_episodes("My Podcast", episodes)
+        assert await store.get_episode_url("guid-1") == episodes[0].url
+        assert await store.get_episode_url("missing") is None

@@ -178,11 +178,43 @@ class FeedPublisher:
         """
         feed_path = self._output_dir / f"{slugify(feed_title)}.rss"
         logger.debug(f"Patching enclosure URL for guid={guid!r} in '{feed_title}' ({feed_path})")
+        if not await self._patch_item(feed_path, guid, new_url, length, duration):
+            raise KeyError(guid)
+        return feed_path
+
+    async def point_episode_at_source(self, guid: str, url: str) -> Path | None:
+        """Point an episode's enclosure in whichever published feed lists it at ``url``.
+
+        Used when a reprocess deletes the output file, so the feed does not serve a dead
+        link until the next run republishes it.  The length becomes 0 (unknown, allowed
+        by RSS).
+
+        Returns:
+            The patched feed path, or ``None`` when no published feed lists the episode.
+
+        """
+        for feed_path in sorted(self._output_dir.glob("*.rss")):
+            if await self._patch_item(feed_path, guid, url, 0, None):
+                return feed_path
+        return None
+
+    async def _patch_item(
+        self, feed_path: Path, guid: str, url: str, length: int, duration: str | None
+    ) -> bool:
+        """Set one item's enclosure (and duration) in place; atomic temp-file write.
+
+        Returns:
+            False when the feed has no ``<channel>`` or no item with ``guid``.
+
+        Raises:
+            FileNotFoundError: If the feed file does not exist.
+
+        """
         xml_text = await asyncio.to_thread(feed_path.read_text, encoding="utf-8")
         root = ET.fromstring(xml_text)  # noqa: S314 — feed XML is our own output
         channel = root.find("channel")
         if channel is None:
-            raise KeyError(guid)
+            return False
 
         for item in channel.findall("item"):
             if item.findtext("guid") == _GUID_PREFIX + guid:
@@ -190,8 +222,8 @@ class FeedPublisher:
                 if enclosure is None:
                     logger.debug(f"No existing <enclosure> for guid={guid!r}; creating one")
                     enclosure = ET.SubElement(item, "enclosure")
-                enclosure.set("url", new_url)
-                enclosure.set("type", self._mime_type(new_url))
+                enclosure.set("url", url)
+                enclosure.set("type", self._mime_type(url))
                 enclosure.set("length", str(length))
                 if duration is not None:
                     duration_el = item.find(f"{{{_ITUNES}}}duration")
@@ -203,10 +235,9 @@ class FeedPublisher:
                 tmp_path = feed_path.with_suffix(".rss.tmp")
                 await asyncio.to_thread(tmp_path.write_text, updated_xml, encoding="utf-8")
                 await asyncio.to_thread(tmp_path.replace, feed_path)
-                logger.info(f"Episode '{guid}': enclosure URL updated to {new_url!r} in {feed_path}")
-                return feed_path
-
-        raise KeyError(guid)
+                logger.info(f"Episode '{guid}': enclosure URL updated to {url!r} in {feed_path}")
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # Private XML builders

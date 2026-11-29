@@ -288,7 +288,10 @@ def create_control_router(  # noqa: C901, PLR0915
             store = EpisodeStore(db.conn)
             ok = await store.reset_episode(guid, from_stage=stage)
             location = await store.get_episode_location(guid) if ok else None
+            source_url = await store.get_episode_url(guid) if ok else None
         _remove_output_files(output_dir, location)  # an existing output file would make the run skip the episode
+        if source_url:  # until the next run republishes, the feed must not link the deleted file
+            await FeedPublisher(output_dir).point_episode_at_source(guid, source_url)
         if not ok:
             raise web.HTTPNotFound(
                 text=f'{{"error": "episode not found: {guid}"}}',

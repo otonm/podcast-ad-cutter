@@ -177,7 +177,7 @@ Cached transcripts and ad detections are only valid for the audio they were made
 
 Whenever an episode is pointed at an output file (new edit, copy, or an existing output), that file is probed and its length is stored in `episodes.duration` and written to the item's `itunes:duration`, so the feed shows the length after ads were removed.
 
-Because an existing output file short-circuits the state machine, the API removes it whenever an episode must not be served or must be rebuilt: skip, reprocess and delete all delete the output file.
+Because an existing output file short-circuits the state machine, the API removes it whenever an episode must not be served or must be rebuilt: skip, reprocess and delete all delete the output file. A reprocess also points the episode and its published feed item back at the source URL, so the feed never links the deleted file.
 
 ### Stage Details
 

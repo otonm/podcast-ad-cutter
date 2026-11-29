@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING
@@ -1214,3 +1215,37 @@ async def test_update_episode_url_without_duration_keeps_existing(
     await publisher.update_episode_url("My Podcast", "guid-1", "https://local/p.mp3")
 
     assert _item_duration(tmp_path / "my-podcast.rss", "guid-1") == ["01:00:00"]
+
+
+def _enclosure(rss_path: Path, guid: str) -> dict[str, str]:
+    channel = ET.parse(str(rss_path)).getroot().find("channel")
+    assert channel is not None
+    item = next(i for i in channel.findall("item") if i.findtext("guid") == f"adfree-{guid}")
+    enclosure = item.find("enclosure")
+    assert enclosure is not None
+    return dict(enclosure.attrib)
+
+
+async def test_point_episode_at_source_patches_the_feed_containing_it(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    other = replace(feed_input, title="Other Show", episodes=[replace(feed_input.episodes[1], guid="other-1")])
+    await publisher.publish(other)
+    await publisher.update_episode_url("My Podcast", "guid-1", "https://local/p.mp3", length=123)
+    other_before = (tmp_path / "other-show.rss").read_text(encoding="utf-8")
+
+    path = await publisher.point_episode_at_source("guid-1", "https://origin.com/ep1.m4a")
+
+    assert path == tmp_path / "my-podcast.rss"
+    assert _enclosure(path, "guid-1") == {"url": "https://origin.com/ep1.m4a", "type": "audio/x-m4a", "length": "0"}
+    assert (tmp_path / "other-show.rss").read_text(encoding="utf-8") == other_before
+
+
+async def test_point_episode_at_source_returns_none_when_no_feed_has_it(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    assert await publisher.point_episode_at_source("guid-unknown", "https://origin.com/x.mp3") is None

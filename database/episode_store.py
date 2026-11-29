@@ -91,8 +91,8 @@ class EpisodeStore:
 
         Existing rows are left unchanged — this preserves any URL that was
         previously updated by :meth:`update_episode_url` — except that an episode
-        still (or again, after a full reset) served from its source URL takes the
-        feed's duration, so it never advertises an earlier output's length.
+        still (or again, after a reset) served from its source URL takes the feed's
+        duration and length, so it never advertises an earlier output's.
 
         Args:
             podcast: The feed's config title, stored in the podcast column.
@@ -140,8 +140,8 @@ class EpisodeStore:
             rows,
         )
         await self._conn.executemany(
-            "UPDATE episodes SET duration = ? WHERE guid = ? AND url = source_url",
-            [(ep.duration, ep.guid) for ep in episodes],
+            "UPDATE episodes SET duration = ?, length = ? WHERE guid = ? AND url = source_url",
+            [(ep.duration, ep.length, ep.guid) for ep in episodes],
         )
         await self._conn.commit()
         logger.info(
@@ -247,6 +247,12 @@ class EpisodeStore:
             row = await cursor.fetchone()
         return None if row is None else (row[0], row[1], row[2])
 
+    async def get_episode_url(self, guid: str) -> str | None:
+        """Return the episode's current enclosure URL, or None for an unknown GUID."""
+        async with self._conn.execute("SELECT url FROM episodes WHERE guid = ?", (guid,)) as cursor:
+            row = await cursor.fetchone()
+        return None if row is None else row[0]
+
     async def reset_episode(self, guid: str, *, from_stage: str | None = None) -> bool:
         """Reset episode for reprocessing. Returns False if GUID not found."""
         tables = STAGE_CASCADE[from_stage] if from_stage else STAGE_CASCADE["download"]
@@ -255,19 +261,13 @@ class EpisodeStore:
                 f"DELETE FROM {table} WHERE guid = ?",  # noqa: S608
                 (guid,),
             )
-        if from_stage in (None, "download"):
-            result = await self._conn.execute(
-                "UPDATE episodes SET url = source_url WHERE guid = ?", (guid,)
-            )
-            await self._conn.commit()
-            found = result.rowcount > 0
-        else:
-            async with self._conn.execute(
-                "SELECT id FROM episodes WHERE guid = ?", (guid,)
-            ) as cursor:
-                row = await cursor.fetchone()
-            await self._conn.commit()
-            found = row is not None
+        # Every reprocess deletes the output file, so the episode goes back to its source audio
+        # (rows from before source_url existed hold '' and keep their URL).
+        result = await self._conn.execute(
+            "UPDATE episodes SET url = COALESCE(NULLIF(source_url, ''), url) WHERE guid = ?", (guid,)
+        )
+        await self._conn.commit()
+        found = result.rowcount > 0
         if found:
             logger.info(f"Episode {guid!r}: reset from stage {from_stage!r}")
         else:

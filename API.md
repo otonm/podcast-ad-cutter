@@ -52,13 +52,13 @@ When resetting an episode, the optional `stage` parameter controls which DB reco
 
 | Stage | Clears |
 |---|---|
-| `download` | episode_audio_metadata, transcriptions, transcription_segments, topic_extractions, ad_segments, ad_detection_runs (and resets `url` to the source URL) |
+| `download` | episode_audio_metadata, transcriptions, transcription_segments, topic_extractions, ad_segments, ad_detection_runs |
 | `transcribe` | transcriptions, transcription_segments, topic_extractions, ad_segments, ad_detection_runs |
 | `topic` | topic_extractions, ad_segments, ad_detection_runs |
 | `ad-detect` | ad_segments, ad_detection_runs |
 | `edit` | no DB records |
 
-If `stage` is omitted, it behaves like `download` (full reset). In every case the episode's output file is removed, so the next run rebuilds it.
+If `stage` is omitted, it behaves like `download` (full reset). In every case the episode's output file is removed, so the next run rebuilds it, and the episode's `url` goes back to its source URL; the published feed's enclosure is pointed at the source audio immediately (length 0), so podcast apps never get a link to the deleted file. The next run restores the source `duration` and `length` from the feed.
 
 ---
 
