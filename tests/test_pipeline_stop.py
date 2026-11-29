@@ -3,14 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from api.run_state import RunState
 from components.pipeline import Pipeline
 from config.config_loader import FeedConfig
 from models.feed import Episode, ParsedFeed
+
+
+@pytest.fixture(autouse=True)
+def silence_detector() -> Generator[MagicMock, None, None]:
+    """No test may spawn a real ffmpeg: silence detection finds nothing unless a test says so."""
+    with patch("components.pipeline.SilenceDetector") as mock_cls:
+        mock_cls.return_value.detect = AsyncMock(return_value=[])
+        yield mock_cls.return_value
 
 
 def make_feed(title: str, *, enabled: bool = True) -> FeedConfig:

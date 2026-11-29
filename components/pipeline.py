@@ -16,7 +16,7 @@ from api.run_state import FeedRunCounts
 
 # ── Component imports ──────────────────────────────────────────────────────────
 from components.ad_detector import AdDetector
-from components.ad_parser import AdParser
+from components.ad_parser import AdParser, snap_to_silence
 from components.audio_editor import AudioEditor
 from components.audio_preprocessor import AudioPreprocessor
 from components.audio_prober import AudioProber
@@ -26,6 +26,7 @@ from components.episode_transcriptor import EpisodeTranscriptor
 from components.feed_downloader import FeedDownloader
 from components.feed_parser import FeedParser
 from components.feed_publisher import FeedPublisher
+from components.silence_detector import SilenceDetector
 from components.topic_extractor import TopicExtractor
 
 # ── Config / DB / Model imports ────────────────────────────────────────────────
@@ -40,6 +41,7 @@ from database.transcription_store import TranscriptionStore
 from models.ad_detection import AdSegment
 from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, PublisherInput
 from utils.episode_log import close_episode_log, open_episode_log, rotate_episode_logs
+from utils.exceptions import FfmpegError
 
 if TYPE_CHECKING:
     import asyncio
@@ -127,6 +129,7 @@ class Pipeline:
         self._episode_downloader = EpisodeDownloader(config.app.paths.cache_dir)
         self._audio_prober = AudioProber()
         self._audio_preprocessor = AudioPreprocessor(config.app.paths.cache_dir)
+        self._silence_detector = SilenceDetector()
 
         # ── ML components (transcription → topic extraction → ad detection) ───
         transcription_cfg = config.app.models.transcription
@@ -604,6 +607,15 @@ class Pipeline:
                             continue
 
                     if cut_ranges:
+                        # Move cut edges into nearby pauses; an optimisation, never fatal.
+                        try:
+                            silences = await self._silence_detector.detect(episode.guid, raw_path, meta.duration)
+                        except FfmpegError as exc:
+                            logger.warning(
+                                f"Episode '{episode.guid}': silence detection failed ({exc.message}); cutting unsnapped"
+                            )
+                            silences = []
+                        cut_ranges = snap_to_silence(cut_ranges, silences, round(meta.duration * 1000))
                         self._emit_stage(episode.guid, "edit", "started", feed_slug)
                         output_path = await self._audio_editor.edit(
                             episode.guid,

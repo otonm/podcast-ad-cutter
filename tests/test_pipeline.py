@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
@@ -19,6 +20,15 @@ from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, Publ
 from models.topic import TopicExtraction, TopicExtractionCost
 from models.transcription import Transcription, TranscriptionCost, TranscriptionSegment
 from utils.exceptions import FfmpegError, TranscriptionError
+
+
+@pytest.fixture(autouse=True)
+def silence_detector() -> Generator[MagicMock, None, None]:
+    """No test may spawn a real ffmpeg: silence detection finds nothing unless a test says so."""
+    with patch("components.pipeline.SilenceDetector") as mock_cls:
+        mock_cls.return_value.detect = AsyncMock(return_value=[])
+        yield mock_cls.return_value
+
 
 # A non-empty AdSegment used as default in tests that require Guard 2 to proceed.
 _DEFAULT_AD_SEGMENT = AdSegment(
@@ -3895,3 +3905,49 @@ async def test_windowed_detection_stores_global_times() -> None:
         guid="ep-1", start_ms=840_000, end_ms=1_020_000, confidence=0.9,
         sponsor="Acme", ad_topic="promo", indices=[14, 15, 16],
     )])
+
+
+
+# ---------------------------------------------------------------------------
+# Cut edges snapped to silence before editing
+# ---------------------------------------------------------------------------
+
+
+async def _run_fresh_with_cuts(cut_ranges: list[CutRange]) -> list[MagicMock]:
+    config, ep, parsed = _branch_config(MagicMock())
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids=set(),
+                           ad_segments=[_DEFAULT_AD_SEGMENT])
+        mocks[16].return_value.parse = MagicMock(return_value=cut_ranges)
+        output_file = MagicMock()
+        output_file.stat.return_value.st_size = 1
+        mocks[17].return_value.edit = AsyncMock(return_value=output_file)
+        await Pipeline(config).run()
+    return mocks
+
+
+async def test_cut_ranges_are_snapped_to_silence_before_editing(silence_detector: MagicMock) -> None:
+    silence_detector.detect = AsyncMock(return_value=[(10_000, 11_000)])
+    mocks = await _run_fresh_with_cuts([CutRange(9_000, 30_000)])
+
+    silence_detector.detect.assert_awaited_once_with("ep-1", Path("/cache/ep.mp3"), 60.0)
+    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(10_500, 30_000)]
+
+
+async def test_silence_detection_failure_cuts_unsnapped(
+    silence_detector: MagicMock, caplog: pytest.LogCaptureFixture,
+) -> None:
+    silence_detector.detect = AsyncMock(side_effect=FfmpegError("boom", stderr=""))
+    with caplog.at_level(logging.WARNING, logger="components.pipeline"):
+        mocks = await _run_fresh_with_cuts([CutRange(9_000, 30_000)])
+
+    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(9_000, 30_000)]
+    assert any("silence detection failed" in r.message for r in caplog.records)
+
+
+async def test_silence_detection_skipped_when_nothing_to_cut(silence_detector: MagicMock) -> None:
+    mocks = await _run_fresh_with_cuts([])
+
+    silence_detector.detect.assert_not_called()
+    mocks[18].return_value.copy.assert_awaited_once()
