@@ -257,7 +257,7 @@ def test_snap_keeps_original_when_result_would_invert() -> None:
 
 
 def test_snap_without_silences_is_identity() -> None:
-    cuts = [CutRange(1_000, 2_000), CutRange(5_000, 9_000)]
+    cuts = [CutRange(10_000, 20_000), CutRange(50_000, 90_000)]  # away from the file edges
     assert snap_to_silence(cuts, [], 3_600_000) == cuts
 
 
@@ -265,3 +265,37 @@ def test_snap_handles_several_cuts_independently() -> None:
     cuts = [CutRange(9_000, 20_000), CutRange(39_000, 60_000)]
     silences = [(10_000, 11_000), (40_000, 41_000), (60_500, 61_500)]
     assert snap_to_silence(cuts, silences, 3_600_000) == [CutRange(10_500, 20_000), CutRange(40_500, 61_000)]
+
+
+@pytest.mark.parametrize(("cut", "silences", "want"), [
+    # start inside a long pause: snap to that pause's midpoint, not to the nearer midpoint of a
+    # short pause next door (which would cut the 9.4-10.0 s speech)
+    (CutRange(10_100, 60_000), [(9_000, 9_400), (10_000, 14_000)], CutRange(12_000, 60_000)),
+    # end inside a pause: same rule (the 103.8 s pause would cut 103.0-103.8 s speech)
+    (CutRange(50_000, 102_800), [(100_000, 103_000), (103_800, 104_100)], CutRange(50_000, 101_500)),
+    # inside a pause whose midpoint is out of reach: already silent, stays put
+    (CutRange(10_100, 60_000), [(9_000, 9_400), (10_000, 20_000)], CutRange(10_100, 60_000)),
+])
+def test_snap_edge_inside_a_pause_stays_in_it(
+    cut: CutRange, silences: list[tuple[int, int]], want: CutRange,
+) -> None:
+    assert snap_to_silence([cut], silences, total_ms=3_600_000) == [want]
+
+
+@pytest.mark.parametrize(("cut", "silences", "want"), [
+    # pre-roll starting just after the file start runs from 0 (no show audio to protect there)
+    (CutRange(300, 30_000), [(1_500, 1_900)], CutRange(0, 30_000)),
+    (CutRange(2_000, 30_000), [], CutRange(0, 30_000)),
+    (CutRange(2_001, 30_000), [], CutRange(2_001, 30_000)),
+    # 5 s from the start but only 1 s of it is sound: still the file edge
+    (CutRange(5_000, 30_000), [(0, 4_000)], CutRange(0, 30_000)),
+    # post-roll followed only by silence (0.1 s of sound, then 5.9 s of pause) runs to the end
+    (CutRange(3_500_000, 3_594_000), [(3_592_500, 3_592_800), (3_594_100, 3_600_000)],
+     CutRange(3_500_000, 3_600_000)),
+    (CutRange(3_500_000, 3_598_000), [], CutRange(3_500_000, 3_600_000)),
+    (CutRange(3_500_000, 3_597_999), [], CutRange(3_500_000, 3_597_999)),
+])
+def test_snap_edges_near_the_file_edges_run_to_them(
+    cut: CutRange, silences: list[tuple[int, int]], want: CutRange,
+) -> None:
+    assert snap_to_silence([cut], silences, total_ms=3_600_000) == [want]

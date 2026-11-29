@@ -25,22 +25,34 @@ def snap_to_silence(
     total_ms: int,
     max_shift_ms: int = _MAX_SNAP_MS,
 ) -> list[CutRange]:
-    """Move each cut edge to the midpoint of the nearest silence within ``max_shift_ms``.
+    """Move each cut edge to the midpoint of a silence within ``max_shift_ms``.
 
-    Cutting mid-pause leaves half a natural pause on each side.  Edges at the file
-    start (0) or end (``>= total_ms``) never move, so pre- and post-rolls keep running
-    to the file edge; a cut that would become empty or inverted is left unchanged.
+    Cutting mid-pause leaves half a natural pause on each side.  An edge already inside
+    a pause stays in it (that pause's midpoint if within reach, else unchanged); any
+    other edge takes the nearest midpoint.  An edge with at most ``max_shift_ms`` of
+    non-silent audio between it and the file start or end runs to it, so pre- and
+    post-rolls are cut whole instead of leaving ad audio at the file edge.  A cut that would
+    become empty or inverted is left unchanged.
     """
     midpoints = [(start + end) // 2 for start, end in silences_ms]
 
     def snap(edge: int) -> int:
-        nearest = min(midpoints, key=lambda m: abs(m - edge), default=None)
-        return nearest if nearest is not None and abs(nearest - edge) <= max_shift_ms else edge
+        containing = next(((s, e) for s, e in silences_ms if s <= edge <= e), None)
+        if containing is not None:
+            target = (containing[0] + containing[1]) // 2
+        else:
+            target = min(midpoints, key=lambda m: abs(m - edge), default=edge)
+        return target if abs(target - edge) <= max_shift_ms else edge
+
+    def sound_ms(lo: int, hi: int) -> int:
+        """Milliseconds of non-silent audio between ``lo`` and ``hi``."""
+        silent = sum(max(0, min(e, hi) - max(s, lo)) for s, e in silences_ms)
+        return max(0, hi - lo - silent)
 
     snapped = []
     for cut in cut_ranges:
-        start = cut.start_ms if cut.start_ms <= 0 else snap(cut.start_ms)
-        end = cut.end_ms if cut.end_ms >= total_ms else snap(cut.end_ms)
+        start = 0 if sound_ms(0, cut.start_ms) <= max_shift_ms else snap(cut.start_ms)
+        end = total_ms if sound_ms(cut.end_ms, total_ms) <= max_shift_ms else snap(cut.end_ms)
         snapped.append(CutRange(start_ms=start, end_ms=end) if start < end else cut)
     return snapped
 
