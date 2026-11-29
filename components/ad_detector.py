@@ -112,7 +112,7 @@ def _check_end_text(
     quote = _normalize_text(detection.end_text)
     if len(quote) < _MIN_END_TEXT_CHARS:
         return detection
-    first, last = detection.indices[0], detection.indices[-1]
+    first, last = min(detection.indices), max(detection.indices)
     span = _normalize_text(" ".join(segments[i].text for i in range(first, last + 1)))
     if quote in span:
         return detection
@@ -201,7 +201,8 @@ and should be included in the results with a low confidence score.
 - Start: include the transition into the ad ("Let's take a quick break", "A word from our sponsor").
 - End: the ad ends where show content resumes, not where the pitch ends. Hosts often repeat the URL or
   promo code at the end: the ad ends after its last repetition. "Anyway", "alright" or "so" followed by
-  a return to the episode's topic marks the end.
+  a return to the episode's topic signals the end: the ad's last segment is the one before it, unless
+  that return is said in the same segment as the ad's last words.
 
 ## Not an ad
 
@@ -233,7 +234,8 @@ Use the provided episode domain and topic to distinguish ads from content.
 - ALL consecutive segment indices that construct the ad block,
 - your confidence (0.0 = not at all, 1.0 = completely confident),
 - the reason for the message (the content),
-- the sponsor itself.
+- the sponsor itself,
+- the ad's last 3-5 words, copied exactly from the transcript.
 
 ## Ad repetition
 

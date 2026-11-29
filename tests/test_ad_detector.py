@@ -1284,3 +1284,10 @@ def test_schema_requires_end_text() -> None:
     schema = AdDetectionResponseSchema.model_json_schema()
     item = next(iter(schema["$defs"].values()))
     assert "end_text" in item["required"]
+
+
+async def test_end_text_check_handles_indices_out_of_order() -> None:
+    reply = json.dumps({"ads": [{"indices": [2, 1], "confidence": 0.9, "sponsor": "Acme", "ad_topic": "",
+                                 "end_text": "visit acme.com today"}]})
+    (_, detections, _), _ = await _detect(_SPOKEN, {0: [reply]})
+    assert [(d.indices, d.confidence) for d in detections] == [([1, 2], 0.9)]
