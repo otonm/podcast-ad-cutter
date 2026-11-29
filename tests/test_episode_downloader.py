@@ -443,3 +443,27 @@ async def test_redirect_missing_location_raises(
         m.get(URL, status=302)  # no Location header
         with pytest.raises(_aiohttp.ClientResponseError):
             await downloader.download(GUID, URL)
+
+
+async def test_download_writes_to_part_file_until_complete(cache_dir: Path) -> None:
+    """Mid-download only {guid}.{ext}.part exists.
+
+    A hard kill then never leaves a truncated file under the name the pipeline reuses as cached audio.
+    """
+    seen: list[list[str]] = []
+
+    async def on_progress(_guid: str, pct: float) -> None:
+        if 0.0 < pct < 1.0:
+            seen.append(sorted(p.name for p in cache_dir.iterdir()))
+
+    d = EpisodeDownloader(cache_dir=cache_dir, max_retries=0, retry_delay=0.0, chunk_size=64)
+    data = b"x" * 256
+    with aioresponses() as m:
+        m.get(URL, status=200, body=data,
+              headers={"Content-Type": "audio/mpeg", "Content-Length": str(len(data))})
+        path = await d.download(GUID, URL, on_progress=on_progress)
+
+    assert seen
+    assert all(names == [f"{GUID}.mp3.part"] for names in seen)
+    assert sorted(p.name for p in cache_dir.iterdir()) == [f"{GUID}.mp3"]
+    assert path.read_bytes() == data

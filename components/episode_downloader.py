@@ -239,6 +239,9 @@ class EpisodeDownloader:
             ext = "mp3"
 
         output_path = self._cache_dir / f"{guid}.{ext}"
+        # Write {guid}.{ext}.part and rename when complete: a hard kill mid-download never
+        # leaves a truncated file under the name the pipeline reuses as cached audio.
+        part_path = output_path.with_name(output_path.name + ".part")
         total = response.content_length  # None when Content-Length absent
         downloaded = 0
         success = False
@@ -247,16 +250,17 @@ class EpisodeDownloader:
             await on_progress(guid, 0.0)
 
         try:
-            with output_path.open("wb") as f:
+            with part_path.open("wb") as f:
                 async for chunk in response.content.iter_chunked(self._chunk_size):
                     f.write(chunk)
                     downloaded += len(chunk)
                     if on_progress and total is not None and total > 0:
                         await on_progress(guid, downloaded / total)
+            part_path.replace(output_path)
             success = True
         finally:
             if not success:
-                output_path.unlink(missing_ok=True)
+                part_path.unlink(missing_ok=True)
                 logger.debug(f"Deleted partial file for '{guid}' after failure.")
 
         if on_progress:

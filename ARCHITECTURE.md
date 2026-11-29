@@ -173,7 +173,7 @@ Each episode is processed by a `while True` loop that checks what is missing and
 
 After each episode completes (success or failure), `episode.completed` or `episode.failed` is emitted on the event bus and per-feed counters in `RunState` are updated. After the loop, `_trim_output_dir` keeps only the newest `episodes_to_keep` files per feed folder.
 
-Cached transcripts and ad detections are only valid for the audio they were made from. When a transcript or ad detection is cached but the raw audio is gone (a failed episode resumed in a later run, or a reprocess that keeps the transcript), the episode is re-downloaded before any cached result is used and its probed duration compared with `episode_audio_metadata.duration`, which always describes the last transcribed audio. A difference above 1 s (e.g. different dynamically inserted ads) resets the episode from the `transcribe` stage and transcribes the new file, rather than cutting it with timestamps from another download.
+Cached transcripts and ad detections are only valid for the audio they were made from. When a transcript or ad detection is cached but the raw audio is gone (a failed episode resumed in a later run, or a reprocess that keeps the transcript), audio left in the cache by an interrupted run is reused if its probed length matches (otherwise it is deleted), else the episode is re-downloaded, before any cached result is used and its probed duration compared with `episode_audio_metadata.duration`, which always describes the last transcribed audio. A difference above 1 s (e.g. different dynamically inserted ads) resets the episode from the `transcribe` stage and transcribes the new file, rather than cutting it with timestamps from another download.
 
 Whenever an episode is pointed at an output file (new edit, copy, or an existing output), that file is probed and its length is stored in `episodes.duration` and written to the item's `itunes:duration`, so the feed shows the length after ads were removed.
 
@@ -183,7 +183,7 @@ Because an existing output file short-circuits the state machine, the API remove
 
 | Stage | Component | What it does |
 |---|---|---|
-| Download | `EpisodeDownloader` | Streams audio from the enclosure URL to `cache_dir/`. Follows up to 10 redirects. Uses `User-Agent: curl/7.88.1` for CDN compatibility. |
+| Download | `EpisodeDownloader` | Streams audio from the enclosure URL to `cache_dir/{guid}.{ext}` (via a `.part` file renamed when complete, so a killed download never looks finished). Follows up to 10 redirects. Uses `User-Agent: curl/7.88.1` for CDN compatibility. |
 | Probe | `AudioProber` | Runs `ffprobe -v quiet -print_format json -show_streams` to read codec, channels, duration, bitrate. |
 | Preprocess | `AudioPreprocessor` | Re-encodes to mono AAC at 32 kbps via ffmpeg. This is the format sent to the STT model. |
 | Transcribe | `EpisodeTranscriptor` | Calls `litellm.atranscription` with `response_format=verbose_json`. Long files are chunked at ~98 min to stay under the 25 MB Groq limit. Results stored in `transcriptions` + `transcription_segments`. |

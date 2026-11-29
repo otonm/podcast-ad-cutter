@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import glob
 import logging
 import sys
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import PurePath
 from typing import TYPE_CHECKING
 
 from slugify import slugify
@@ -41,7 +43,7 @@ from database.transcription_store import TranscriptionStore
 from models.ad_detection import AdDetectionCost, AdSegment
 from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, PublisherInput
 from utils.episode_log import close_episode_log, open_episode_log, rotate_episode_logs
-from utils.exceptions import AdDetectionError, FfmpegError
+from utils.exceptions import AdDetectionError, AudioProbeError, FfmpegError
 
 if TYPE_CHECKING:
     import asyncio
@@ -56,6 +58,26 @@ logger = logging.getLogger(__name__)
 # A re-download within this many seconds of the transcribed audio's duration is treated as the
 # same audio; a smaller shift of the cached cut timestamps is inaudible at segment granularity.
 _SAME_AUDIO_TOLERANCE_S = 1.0
+
+
+def _same_audio(transcribed_s: float | None, probed_s: float) -> bool:
+    """Whether probed audio is the audio that was transcribed (unknown → no)."""
+    return transcribed_s is not None and abs(transcribed_s - probed_s) <= _SAME_AUDIO_TOLERANCE_S
+
+
+def _cached_raw_audio(cache_dir: Path, guid: str) -> Path | None:
+    """Return the downloader's ``{guid}.{ext}`` in ``cache_dir``, or None.
+
+    Derived files (``{guid}.mono.m4a``, ``{guid}.chunk0001.mono.m4a``) and unfinished
+    downloads (``{guid}.mp3.part``) have more than one suffix after the GUID and are
+    ignored; glob metacharacters in the GUID match literally.
+    """
+    name = PurePath(guid).name
+    for path in cache_dir.glob(glob.escape(guid) + ".*"):
+        rest = path.name[len(name) + 1:]
+        if rest and "." not in rest:
+            return path
+    return None
 
 
 # ── Per-feed shared state ──────────────────────────────────────────────────────
@@ -560,6 +582,24 @@ class Pipeline:
                 if raw_path is None and (
                     episode.guid in stores.transcribed_guids or episode.guid in stores.ad_detected_guids
                 ):
+                    stored = await stores.audio_metadata.get_all_for_guids([episode.guid])
+                    transcribed_s = stored[0].duration if stored else None
+                    # Audio left in the cache by an interrupted run is the transcribed audio if
+                    # its length matches; reuse it instead of downloading a possibly different copy.
+                    cached = _cached_raw_audio(cache_dir, episode.guid)
+                    if cached is not None:
+                        try:
+                            cached_meta = await self._audio_prober.probe(episode.guid, cached)
+                        except AudioProbeError:
+                            cached_meta = None
+                        if cached_meta is not None and _same_audio(transcribed_s, cached_meta.duration):
+                            logger.info(f"Episode '{episode.guid}': reusing cached audio {cached}")
+                            raw_path, meta = cached, cached_meta
+                            continue
+                        logger.info(
+                            f"Episode '{episode.guid}': cached audio {cached} is not the transcribed audio; discarding"
+                        )
+                        cached.unlink(missing_ok=True)
                     logger.info(f"Episode '{episode.guid}': no cached audio; re-downloading")
                     download_url = (
                         fresh_urls.get(episode.guid)
@@ -575,12 +615,11 @@ class Pipeline:
                     if meta is None:
                         msg = f"Episode '{episode.guid}': expected audio metadata but got None"
                         raise RuntimeError(msg)
-                    stored = await stores.audio_metadata.get_all_for_guids([episode.guid])
-                    if not stored or abs(stored[0].duration - meta.duration) > _SAME_AUDIO_TOLERANCE_S:
+                    if not _same_audio(transcribed_s, meta.duration):
                         logger.warning(
                             f"Episode '{episode.guid}': re-downloaded audio is {meta.duration:.1f}s, "
                             f"transcribed audio was "
-                            f"{f'{stored[0].duration:.1f}s' if stored else 'unknown'}; re-transcribing"
+                            f"{f'{transcribed_s:.1f}s' if transcribed_s is not None else 'unknown'}; re-transcribing"
                         )
                         await stores.episode.reset_episode(episode.guid, from_stage="transcribe")
                         stores.transcribed_guids.discard(episode.guid)
@@ -716,10 +755,7 @@ class Pipeline:
                 # ── Guard 5: audio on disk → probe + preprocess + transcribe ───
                 # Matches audio downloaded earlier this run (raw_path) or left
                 # in the cache dir from a previous interrupted run.
-                cached_audio = next(
-                    (p for p in cache_dir.glob(f"{episode.guid}.*")),
-                    None,
-                )
+                cached_audio = _cached_raw_audio(cache_dir, episode.guid)
                 if raw_path is not None or cached_audio is not None:
                     if raw_path is None:
                         raw_path = cached_audio

@@ -13,13 +13,13 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 import pytest
 
 from api.event_bus import EventBus, PipelineEvent, PipelineEventType
-from components.pipeline import Pipeline, _Stores
+from components.pipeline import Pipeline, _cached_raw_audio, _Stores
 from config.config_loader import FeedConfig
 from models.ad_detection import AdDetectionCost, AdSegment, AdSegmentDetection, CutRange
 from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, PublisherInput
 from models.topic import TopicExtraction, TopicExtractionCost
 from models.transcription import Transcription, TranscriptionCost, TranscriptionSegment
-from utils.exceptions import AdDetectionError, FfmpegError, TranscriptionError
+from utils.exceptions import AdDetectionError, AudioProbeError, FfmpegError, TranscriptionError
 
 
 @pytest.fixture(autouse=True)
@@ -4059,4 +4059,78 @@ async def test_guard1_ignores_partial_files(tmp_path: Path) -> None:
         _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids=set())
         await Pipeline(config).run()
 
+    mocks[8].return_value.download.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Guard 1b: audio left in the cache by an interrupted run
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("guid", "files", "want"), [
+    ("ep-1", ["ep-1.mp3"], "ep-1.mp3"),
+    ("ep-1", ["ep-1.mono.m4a"], None),                       # preprocessed copy, not the download
+    ("ep-1", ["ep-1.chunk0001.mono.m4a"], None),             # transcription chunk
+    ("ep-1", ["ep-1.mp3.part"], None),                       # unfinished download
+    ("ep-1", ["ep-10.mp3", "ep-1x.mp3"], None),              # other episodes
+    ("a?b", ["a?b.mp3", "axb.mp3"], "a?b.mp3"),              # glob metacharacters are literal
+    ("x[1]", ["x[1].mp3", "x1.mp3"], "x[1].mp3"),
+    ("ep.42", ["ep.42.m4a", "ep.42.mono.m4a"], "ep.42.m4a"),  # dots in the GUID
+    ("*", ["*.mp3", "anything.mp3"], "*.mp3"),
+])
+def test_cached_raw_audio(tmp_path: Path, guid: str, files: list[str], want: str | None) -> None:
+    for name in files:
+        (tmp_path / name).write_bytes(b"x")
+    found = _cached_raw_audio(tmp_path, guid)
+    assert (found.name if found else None) == want
+
+
+async def _run_with_cached_audio(
+    tmp_path: Path, *, cached_duration: float | Exception, stored_duration: float = 60.0,
+) -> tuple[list[MagicMock], Path]:
+    """Transcript cached, detection not, {guid}.mp3 left in a real cache dir, no output yet."""
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    cached = cache_dir / "ep-1.mp3"
+    cached.write_bytes(b"left over")
+    config, ep, parsed = _branch_config(MagicMock())
+    config.app.paths.cache_dir = cache_dir
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids={"ep-1"},
+                           extracted_guids={"ep-1"}, stored_metadata=[_meta(stored_duration)])
+
+        async def probe(_guid: str, path: Path) -> AudioMetadata:
+            if path == cached:
+                if isinstance(cached_duration, Exception):
+                    raise cached_duration
+                return _meta(cached_duration)
+            return _meta(60.0)
+
+        mocks[9].return_value.probe = AsyncMock(side_effect=probe)
+        await Pipeline(config).run()
+    return mocks, cached
+
+
+async def test_guard1b_reuses_matching_cached_audio(tmp_path: Path) -> None:
+    mocks, cached = await _run_with_cached_audio(tmp_path, cached_duration=60.3)
+
+    mocks[8].return_value.download.assert_not_called()
+    mocks[11].return_value.transcribe.assert_not_called()
+    mocks[4].return_value.reset_episode.assert_not_called()
+    assert mocks[18].return_value.copy.await_args.args[1] == cached
+
+
+async def test_guard1b_discards_mismatching_cached_audio(tmp_path: Path) -> None:
+    mocks, cached = await _run_with_cached_audio(tmp_path, cached_duration=75.0)
+
+    assert not cached.exists()
+    mocks[8].return_value.download.assert_awaited_once()
+    mocks[4].return_value.reset_episode.assert_not_called()  # the fresh download matches
+
+
+async def test_guard1b_discards_unreadable_cached_audio(tmp_path: Path) -> None:
+    mocks, cached = await _run_with_cached_audio(tmp_path, cached_duration=AudioProbeError("truncated"))
+
+    assert not cached.exists()
     mocks[8].return_value.download.assert_awaited_once()
