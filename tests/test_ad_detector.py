@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import litellm
 import pytest
 
-from components.ad_detector import AdDetector, _make_windows
+from components.ad_detector import AdDetector, _make_windows, _merge_detections
 from models.ad_detection import AdDetectionCost, AdSegmentDetection
 from models.topic import TopicExtraction
 from models.transcription import TranscriptionSegment
@@ -942,3 +942,43 @@ def test_make_windows_covers_every_index_and_overlaps(n: int) -> None:
     for prev, nxt in itertools.pairwise(windows):
         assert nxt.start > prev.start
         assert nxt.start < prev.stop  # consecutive windows overlap
+
+
+def _d(indices: list[int], confidence: float, sponsor: str = "") -> AdSegmentDetection:
+    return AdSegmentDetection(indices=indices, confidence=confidence, sponsor=sponsor, ad_topic="")
+
+
+def test_merge_overlapping_detections_unions_indices_and_keeps_best() -> None:
+    out = _merge_detections([_d([3, 4, 5], 0.6, "Acme"), _d([5, 6, 7], 0.9, "Acme Inc")])
+    assert out == [_d([3, 4, 5, 6, 7], 0.9, "Acme Inc")]
+
+
+def test_merge_keeps_adjacent_disjoint_blocks_separate() -> None:
+    # back-to-back sponsors must stay two ads
+    assert _merge_detections([_d([3, 4], 0.9, "A"), _d([5, 6], 0.9, "B")]) == [
+        _d([3, 4], 0.9, "A"), _d([5, 6], 0.9, "B")]
+
+
+def test_merge_keeps_repeated_ad_far_apart() -> None:
+    # "never deduplicate repeated ads"
+    assert len(_merge_detections([_d([2, 3], 0.9, "A"), _d([40, 41], 0.9, "A")])) == 2
+
+
+def test_merge_is_transitive() -> None:
+    assert _merge_detections([_d([1, 2], 0.5), _d([5, 6], 0.7), _d([2, 3, 4, 5], 0.6)]) == [
+        _d([1, 2, 3, 4, 5, 6], 0.7)]
+
+
+def test_merge_uses_index_spans() -> None:
+    # [1, 9] covers segments 1..9 in time, so [5] lies inside it
+    assert _merge_detections([_d([1, 9], 0.8), _d([5], 0.6)]) == [_d([1, 5, 9], 0.8)]
+
+
+def test_merge_dedupes_and_sorts_indices() -> None:
+    assert _merge_detections([_d([7, 5, 5, 6], 0.8)])[0].indices == [5, 6, 7]
+
+
+def test_merge_does_not_mutate_inputs() -> None:
+    first, second = _d([1, 2], 0.5), _d([2, 3], 0.9)
+    _merge_detections([first, second])
+    assert (first.indices, second.indices) == ([1, 2], [2, 3])

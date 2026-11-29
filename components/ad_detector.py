@@ -66,6 +66,30 @@ def _make_windows(
             first += 1
     return windows
 
+
+def _merge_detections(detections: list[AdSegmentDetection]) -> list[AdSegmentDetection]:
+    """Merge detections whose index spans (min..max) overlap, e.g. one ad seen by two windows.
+
+    Merged indices are the sorted union; confidence, sponsor and topic come from the
+    most confident member.  Spans that only touch stay separate (back-to-back ads).
+    """
+    groups: list[list[AdSegmentDetection]] = []
+    for d in sorted(detections, key=lambda d: min(d.indices)):
+        if groups and min(d.indices) <= max(i for g in groups[-1] for i in g.indices):
+            groups[-1].append(d)
+        else:
+            groups.append([d])
+    merged = []
+    for group in groups:
+        best = max(group, key=lambda d: d.confidence)
+        merged.append(AdSegmentDetection(
+            indices=sorted({i for d in group for i in d.indices}),
+            confidence=best.confidence,
+            sponsor=best.sponsor,
+            ad_topic=best.ad_topic,
+        ))
+    return merged
+
 _SYSTEM_PROMPT_TEMPLATE: str = """You are an expert audio editor and detector of advertisements in podcast transcripts.
 Your job is to identify existing advertisement segments in podcast transcripts for later removal or replacement.
 
