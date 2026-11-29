@@ -63,7 +63,7 @@ models:
   ad_detection:
     provider: "groq"
     model: "llama-3.3-70b-versatile"
-    context_window: 8192          # optional — truncate prompt to this token limit
+    context_window: 8192          # optional — split detection windows so each prompt fits this token limit
     params:                       # optional LiteLLM kwargs, override built-in defaults
       temperature: 0.2
 ```

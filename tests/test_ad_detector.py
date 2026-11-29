@@ -1039,3 +1039,19 @@ async def test_context_overflow_on_single_segment_raises() -> None:
     ):
         await _make_detector().detect("ep-1", _minute_segments(1), _TOPIC)
     assert "ep-1" in exc_info.value.message
+
+
+async def test_detect_logs_each_window(caplog: pytest.LogCaptureFixture) -> None:
+    fake, _ = _scripted({7: [_ads([8, 9])]})
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        caplog.at_level(logging.INFO, logger="components.ad_detector"),
+    ):
+        await _make_detector().detect("ep-1", _minute_segments(25), _TOPIC)
+    window_logs = [r.message for r in caplog.records if "window " in r.message]
+    assert window_logs == [
+        "Ad detection 'ep-1': window 1/4 segments 0-9: 0 ad(s)",
+        "Ad detection 'ep-1': window 2/4 segments 7-16: 1 ad(s)",
+        "Ad detection 'ep-1': window 3/4 segments 14-23: 0 ad(s)",
+        "Ad detection 'ep-1': window 4/4 segments 21-24: 0 ad(s)",
+    ]

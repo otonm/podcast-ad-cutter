@@ -446,12 +446,14 @@ class AdDetector:
         pending = _make_windows(segments, _WINDOW_MS, _OVERLAP_MS)
         found: list[AdSegmentDetection] = []
         total_cost = 0.0
+        windows_done, windows_total = 0, len(pending)
         while pending:
             window = pending.pop(0)
             user_content = self._format_window(segments, window)
             if len(window) > 1 and not self._fits_context(system_prompt, user_content):
                 logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeds context_window, splitting")
                 pending[:0] = _split_window(window)
+                windows_total += 1
                 continue
             try:
                 detections, cost = await self._detect_window(guid, system_prompt, user_content)
@@ -462,12 +464,18 @@ class AdDetector:
                     raise AdDetectionError(msg) from exc
                 logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeded the context, splitting")
                 pending[:0] = _split_window(window)
+                windows_total += 1
                 continue
             total_cost += cost
-            for d in detections:
-                inside = [i for i in d.indices if i in window]
-                if inside:
-                    found.append(replace(d, indices=inside))
+            clipped = [
+                replace(d, indices=inside) for d in detections if (inside := [i for i in d.indices if i in window])
+            ]
+            found.extend(clipped)
+            windows_done += 1
+            logger.info(
+                f"Ad detection '{guid}': window {windows_done}/{windows_total} "
+                f"segments {_describe(window)}: {len(clipped)} ad(s)"
+            )
 
         merged = _merge_detections(found)
         self._log_detection_summary(guid, segments, merged)
