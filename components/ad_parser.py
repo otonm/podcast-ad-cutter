@@ -14,6 +14,36 @@ logger = logging.getLogger(__name__)
 
 _GAP_THRESHOLD_MS = 10_000
 
+# Farthest a cut edge moves to reach a pause; Whisper segment edges are off by up to a
+# few seconds, a farther silence is probably a different pause. Calibration knob.
+_MAX_SNAP_MS = 2_000
+
+
+def snap_to_silence(
+    cut_ranges: list[CutRange],
+    silences_ms: list[tuple[int, int]],
+    total_ms: int,
+    max_shift_ms: int = _MAX_SNAP_MS,
+) -> list[CutRange]:
+    """Move each cut edge to the midpoint of the nearest silence within ``max_shift_ms``.
+
+    Cutting mid-pause leaves half a natural pause on each side.  Edges at the file
+    start (0) or end (``>= total_ms``) never move, so pre- and post-rolls keep running
+    to the file edge; a cut that would become empty or inverted is left unchanged.
+    """
+    midpoints = [(start + end) // 2 for start, end in silences_ms]
+
+    def snap(edge: int) -> int:
+        nearest = min(midpoints, key=lambda m: abs(m - edge), default=None)
+        return nearest if nearest is not None and abs(nearest - edge) <= max_shift_ms else edge
+
+    snapped = []
+    for cut in cut_ranges:
+        start = cut.start_ms if cut.start_ms <= 0 else snap(cut.start_ms)
+        end = cut.end_ms if cut.end_ms >= total_ms else snap(cut.end_ms)
+        snapped.append(CutRange(start_ms=start, end_ms=end) if start < end else cut)
+    return snapped
+
 
 class AdParser:
     """Groups AdSegment objects into CutRange objects for audio editing.

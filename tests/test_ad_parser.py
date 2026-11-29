@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from components.ad_parser import AdParser
+from components.ad_parser import AdParser, snap_to_silence
 from models.ad_detection import AdSegment, CutRange
 
 
@@ -222,3 +222,46 @@ def test_parse_confidence_below_threshold_filtered_parametrized(confidence: floa
         [_seg(0, 30000, confidence=confidence)],
         min_duration_ms=0, min_confidence=0.7,
     ) == []
+
+
+# ---------------------------------------------------------------------------
+# snap_to_silence — silence (10_000, 11_000) has midpoint 10_500
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("cut", "silences", "want"), [
+    (CutRange(9_000, 30_000), [(10_000, 11_000)], CutRange(10_500, 30_000)),    # start moves later
+    (CutRange(12_000, 30_000), [(10_000, 11_000)], CutRange(10_500, 30_000)),   # start moves earlier
+    (CutRange(5_000, 30_000), [(10_000, 11_000)], CutRange(5_000, 30_000)),     # 5.5 s away: no move
+    (CutRange(5_000, 29_500), [(30_000, 31_000)], CutRange(5_000, 30_500)),     # end moves later
+    (CutRange(5_000, 31_400), [(30_000, 31_000)], CutRange(5_000, 30_500)),     # end moves earlier
+    (CutRange(9_800, 30_000), [(8_000, 9_000), (10_000, 11_000)], CutRange(10_500, 30_000)),  # nearest wins
+    (CutRange(8_400, 30_000), [(10_000, 11_000)], CutRange(8_400, 30_000)),     # 2.1 s away: no move
+])
+def test_snap_to_silence(cut: CutRange, silences: list[tuple[int, int]], want: CutRange) -> None:
+    assert snap_to_silence([cut], silences, total_ms=3_600_000) == [want]
+
+
+def test_snap_never_moves_start_at_zero() -> None:
+    assert snap_to_silence([CutRange(0, 30_000)], [(500, 1_000)], 3_600_000) == [CutRange(0, 30_000)]
+
+
+def test_snap_never_moves_end_at_file_end() -> None:
+    assert snap_to_silence([CutRange(100_000, 3_600_000)], [(3_598_000, 3_599_000)], 3_600_000) == [
+        CutRange(100_000, 3_600_000)]
+
+
+def test_snap_keeps_original_when_result_would_invert() -> None:
+    # both edges are within reach of the same silence -> start == end -> unchanged
+    assert snap_to_silence([CutRange(10_200, 10_900)], [(10_000, 11_000)], 3_600_000) == [
+        CutRange(10_200, 10_900)]
+
+
+def test_snap_without_silences_is_identity() -> None:
+    cuts = [CutRange(1_000, 2_000), CutRange(5_000, 9_000)]
+    assert snap_to_silence(cuts, [], 3_600_000) == cuts
+
+
+def test_snap_handles_several_cuts_independently() -> None:
+    cuts = [CutRange(9_000, 20_000), CutRange(39_000, 60_000)]
+    silences = [(10_000, 11_000), (40_000, 41_000), (60_500, 61_500)]
+    assert snap_to_silence(cuts, silences, 3_600_000) == [CutRange(10_500, 20_000), CutRange(40_500, 61_000)]
