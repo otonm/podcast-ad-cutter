@@ -1176,3 +1176,41 @@ def test_episode_glob_matches_episode_filename() -> None:
     pattern = FeedPublisher.episode_glob(d, "My Ep!")
     assert fnmatch(name, pattern)
     assert not fnmatch(FeedPublisher.episode_filename(d, "Other Ep", "mp3"), pattern)
+
+
+def _item_duration(rss_path: Path, guid: str) -> list[str | None]:
+    channel = ET.parse(str(rss_path)).getroot().find("channel")
+    assert channel is not None
+    item = next(i for i in channel.findall("item") if i.findtext("guid") == f"adfree-{guid}")
+    return [el.text for el in item.findall(f"{{{_ITUNES}}}duration")]
+
+
+async def test_update_episode_url_replaces_itunes_duration(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    """The duration of the processed file replaces the source duration (no second element)."""
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    await publisher.update_episode_url("My Podcast", "guid-1", "https://local/p.mp3", duration="3245")
+
+    assert _item_duration(tmp_path / "my-podcast.rss", "guid-1") == ["3245"]
+
+
+async def test_update_episode_url_adds_itunes_duration_when_missing(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    await publisher.update_episode_url("My Podcast", "guid-2", "https://local/p.mp3", duration="1500")
+
+    assert _item_duration(tmp_path / "my-podcast.rss", "guid-2") == ["1500"]
+
+
+async def test_update_episode_url_without_duration_keeps_existing(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    await publisher.update_episode_url("My Podcast", "guid-1", "https://local/p.mp3")
+
+    assert _item_duration(tmp_path / "my-podcast.rss", "guid-1") == ["01:00:00"]

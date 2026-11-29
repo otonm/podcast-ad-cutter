@@ -121,6 +121,15 @@ Use the confidence score to indicate your certainty.
 
 ## Episode topic: {topic}
 
+## Episode title: {title}
+
+## Episode description
+
+The publisher's show notes. They often name this episode's sponsors: use them as a hint only,
+every ad must still be identified from the transcript itself.
+
+{description}
+
 """
 
 _RETRY_PROMPT: str = """
@@ -205,11 +214,16 @@ class AdDetector:
             )
         return 16384
 
-    def _build_system_prompt(self, topic_extraction: TopicExtraction | None) -> str:
+    def _build_system_prompt(
+        self, topic_extraction: TopicExtraction | None, episode_title: str | None, description: str | None
+    ) -> str:
         show = topic_extraction.show if topic_extraction else "unknown"
         hosts = topic_extraction.hosts if topic_extraction else "unknown"
         topic = topic_extraction.topic if topic_extraction else "unknown"
-        return _SYSTEM_PROMPT_TEMPLATE.format(show=show, hosts=hosts, topic=topic)
+        return _SYSTEM_PROMPT_TEMPLATE.format(
+            show=show, hosts=hosts, topic=topic,
+            title=episode_title or "unknown", description=description or "(none)",
+        )
 
     def _format_segments(self, segments: list[TranscriptionSegment]) -> str:
         return "\n".join(
@@ -334,6 +348,9 @@ class AdDetector:
         guid: str,
         segments: list[TranscriptionSegment],
         topic_extraction: TopicExtraction | None,
+        *,
+        episode_title: str | None = None,
+        description: str | None = None,
     ) -> AdDetectionResult:
         """Detect advertisement segments in one episode's transcript.
 
@@ -343,6 +360,8 @@ class AdDetector:
             topic_extraction: Episode context (show, hosts, topic) to help
                 the LLM distinguish ads from content.  Pass ``None`` if not
                 yet available.
+            episode_title: Episode title from the feed.
+            description: Episode show notes; often list the episode's sponsors.
 
         Returns:
             ``(guid, list[AdSegmentDetection], AdDetectionCost)``.
@@ -356,7 +375,7 @@ class AdDetector:
             f"Running ad detection for '{guid}': {len(segments)} segment(s), "
             f"topic={'set' if topic_extraction else 'unset'}"
         )
-        system_prompt = self._build_system_prompt(topic_extraction)
+        system_prompt = self._build_system_prompt(topic_extraction, episode_title, description)
         formatted_original = self._format_segments(segments)
         if self._context_window is not None:
             formatted = self._truncate_segments(formatted_original, system_prompt, self._context_window)

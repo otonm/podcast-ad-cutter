@@ -51,6 +51,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A re-download within this many seconds of the transcribed audio's duration is treated as the
+# same audio; a smaller shift of the cached cut timestamps is inaudible at segment granularity.
+_SAME_AUDIO_TOLERANCE_S = 1.0
+
 
 # ── Per-feed shared state ──────────────────────────────────────────────────────
 
@@ -542,9 +546,7 @@ class Pipeline:
                     new_url = FeedPublisher.episode_url(
                         self._config.app.base_url, feed_slug, episode.pub_date, episode.title, ext
                     )
-                    file_size = existing_audio.stat().st_size
-                    await stores.episode.update_episode_url(episode.guid, new_url, file_size)
-                    await self._feed_publisher.update_episode_url(feed.title, episode.guid, new_url, file_size)
+                    await self._record_output(stores, feed.title, episode.guid, existing_audio, new_url)
                     return "skipped"
 
                 # ── Guard 2: ad detection result cached → export audio ─────────
@@ -566,7 +568,8 @@ class Pipeline:
                     )
 
                     # Audio may not be on disk if detection was cached from a previous run.
-                    if raw_path is None:
+                    redownloaded = raw_path is None
+                    if redownloaded:
                         logger.info(f"Episode '{episode.guid}': no cached audio; re-downloading")
                         download_url = (
                             fresh_urls.get(episode.guid)
@@ -578,13 +581,29 @@ class Pipeline:
                             episode.guid, download_url, on_progress=_on_dl_progress
                         )
                         meta = await self._audio_prober.probe(episode.guid, raw_path)
-                        await stores.audio_metadata.save_all([meta])
                         self._emit_stage(episode.guid, "download", "completed", feed_slug)
 
+                    if meta is None:
+                        msg = f"Episode '{episode.guid}': expected audio metadata but got None"
+                        raise RuntimeError(msg)
+
+                    # A re-download can be different audio (dynamically inserted ads vary per
+                    # download); the cached timestamps only fit the audio that was transcribed.
+                    if redownloaded:
+                        stored = await stores.audio_metadata.get_all_for_guids([episode.guid])
+                        if not stored or abs(stored[0].duration - meta.duration) > _SAME_AUDIO_TOLERANCE_S:
+                            logger.warning(
+                                f"Episode '{episode.guid}': re-downloaded audio is {meta.duration:.1f}s, "
+                                f"transcribed audio was "
+                                f"{f'{stored[0].duration:.1f}s' if stored else 'unknown'}; re-transcribing"
+                            )
+                            await stores.episode.reset_episode(episode.guid, from_stage="transcribe")
+                            stores.transcribed_guids.discard(episode.guid)
+                            stores.extracted_guids.discard(episode.guid)
+                            stores.ad_detected_guids.discard(episode.guid)
+                            continue
+
                     if cut_ranges:
-                        if meta is None:
-                            msg = f"Episode '{episode.guid}': expected audio metadata but got None"
-                            raise RuntimeError(msg)
                         self._emit_stage(episode.guid, "edit", "started", feed_slug)
                         output_path = await self._audio_editor.edit(
                             episode.guid,
@@ -600,11 +619,7 @@ class Pipeline:
                                 self._config.app.base_url, feed_slug, episode.pub_date, episode.title,
                                 self._config.app.output.file_type,
                             )
-                            file_size = output_path.stat().st_size
-                            await stores.episode.update_episode_url(episode.guid, new_url, file_size)
-                            await self._feed_publisher.update_episode_url(
-                                feed.title, episode.guid, new_url, file_size
-                            )
+                            await self._record_output(stores, feed.title, episode.guid, output_path, new_url)
                             self._emit_stage(episode.guid, "edit", "completed", feed_slug)
                             return "edited"
 
@@ -615,11 +630,7 @@ class Pipeline:
                     _, dest_path, new_url = await self._episode_copier.copy(
                         episode.guid, raw_path, feed_slug, episode.pub_date, episode.title
                     )
-                    file_size = dest_path.stat().st_size
-                    await stores.episode.update_episode_url(episode.guid, new_url, file_size)
-                    await self._feed_publisher.update_episode_url(
-                        feed.title, episode.guid, new_url, file_size
-                    )
+                    await self._record_output(stores, feed.title, episode.guid, dest_path, new_url)
                     return "copied"
 
                 # ── Guard 3: topic extracted → run ad detection ────────────────
@@ -636,7 +647,8 @@ class Pipeline:
                     segment_map = dict(enumerate(t_segments))
                     self._emit_stage(episode.guid, "ad-detect", "started", feed_slug)
                     _, detections, ad_cost = await self._ad_detector.detect(
-                        episode.guid, t_segments, topic
+                        episode.guid, t_segments, topic,
+                        episode_title=episode.title, description=episode.description,
                     )
                     ad_segments = [
                         AdSegment(
@@ -730,6 +742,20 @@ class Pipeline:
             if raw_path is not None:
                 raw_path.unlink(missing_ok=True)
                 logger.debug(f"Episode '{episode.guid}': removed cached audio {raw_path}")
+
+    async def _record_output(
+        self, stores: _Stores, feed_title: str, guid: str, output_path: Path, url: str
+    ) -> None:
+        """Point the stored episode and the published feed item at an output file.
+
+        The duration is probed from the file itself, so a cut episode advertises its
+        shortened length rather than the source feed's.
+        """
+        file_size = output_path.stat().st_size  # noqa: ASYNC240
+        meta = await self._audio_prober.probe(guid, output_path)
+        duration = str(round(meta.duration))
+        await stores.episode.update_episode_url(guid, url, file_size, duration=duration)
+        await self._feed_publisher.update_episode_url(feed_title, guid, url, file_size, duration=duration)
 
     # ── Event helpers ─────────────────────────────────────────────────────────
 

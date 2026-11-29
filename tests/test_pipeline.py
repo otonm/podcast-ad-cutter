@@ -65,6 +65,11 @@ def make_config(feeds: list[FeedConfig]) -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
+def _probed_paths(m_prober: MagicMock) -> list[object]:
+    """Paths AudioProber.probe was awaited with, in call order."""
+    return [c.args[1] for c in m_prober.return_value.probe.await_args_list]
+
+
 def _branch_config(
     output_dir: Path | MagicMock, *, episode: Episode | None = None
 ) -> tuple[MagicMock, Episode, ParsedFeed]:
@@ -131,8 +136,13 @@ def _wire_branch_mocks(
     transcribed_guids: set[str],
     extracted_guids: set[str] | None = None,
     ad_segments: list[AdSegment] | None = None,
+    stored_metadata: list[AudioMetadata] | None = None,
 ) -> None:
-    """Wire standard mocks for all branch and error tests."""
+    """Wire standard mocks for all branch and error tests.
+
+    ``stored_metadata`` is what the DB holds for the transcribed audio; it defaults to
+    a row matching the probed duration (60 s), i.e. a re-download is the same file.
+    """
     m_dl.return_value.download_all = AsyncMock(return_value=[("My Podcast", "<rss/>")])
     m_fp.return_value.parse_all.return_value = [parsed]
 
@@ -158,6 +168,10 @@ def _wire_branch_mocks(
     m_ts.return_value.get_transcription_text = AsyncMock(return_value="Hello world")
 
     m_ams.return_value.save_all = AsyncMock()
+    m_ams.return_value.get_all_for_guids = AsyncMock(return_value=(
+        stored_metadata if stored_metadata is not None
+        else [AudioMetadata(guid="ep-1", duration=60.0, codec="aac", channels=1, bitrate=32000)]
+    ))
     m_cs.return_value.save_cost = AsyncMock()
 
     m_topic_store.return_value.get_extracted_guids = AsyncMock(
@@ -985,7 +999,7 @@ async def test_branch_a_transcription_and_audio_exist(tmp_path: Path) -> None:
         await pipeline.run()
 
     m_ep_dl.return_value.download.assert_not_called()
-    m_prober.return_value.probe.assert_not_called()
+    assert _probed_paths(m_prober) == [audio_file]  # only the existing output, never a source
     m_prep.return_value.preprocess.assert_not_called()
     m_trans.return_value.transcribe.assert_not_called()
     m_topic_ext.return_value.extract.assert_not_called()
@@ -1033,8 +1047,11 @@ async def test_branch_b_transcription_exists_no_audio_redownloads_and_copies(
     m_ep_dl.return_value.download.assert_awaited_once_with(
         "ep-1", "https://example.com/ep.mp3", on_progress=ANY
     )
-    m_prober.return_value.probe.assert_awaited_once()
-    m_ams.return_value.save_all.assert_awaited_once()
+    # Source probed once, then the produced output.
+    assert _probed_paths(m_prober) == [Path("/cache/ep.mp3"), m_episode_copier.return_value.copy.return_value[1]]
+    # Same audio as transcribed: the stored reference is kept and nothing is reset.
+    m_ams.return_value.save_all.assert_not_called()
+    m_store.return_value.reset_episode.assert_not_called()
     m_prep.return_value.preprocess.assert_not_called()  # no preprocess when transcript cached
     m_trans.return_value.transcribe.assert_not_called()
     m_episode_copier.return_value.copy.assert_awaited_once()
@@ -1084,7 +1101,7 @@ async def test_branch_c_audio_exists_no_transcription_transcribes_from_output(
         await pipeline.run()
 
     m_ep_dl.return_value.download.assert_not_called()
-    m_prober.return_value.probe.assert_awaited_once_with("ep-1", cached_file)
+    assert _probed_paths(m_prober) == [cached_file, m_episode_copier.return_value.copy.return_value[1]]
     m_prep.return_value.preprocess.assert_awaited_once_with(
         "ep-1", cached_file, 60.0, on_progress=ANY
     )
@@ -1132,7 +1149,7 @@ async def test_branch_d_no_transcription_no_audio_full_pipeline() -> None:
         await pipeline.run()
 
     m_ep_dl.return_value.download.assert_awaited_once()
-    m_prober.return_value.probe.assert_awaited_once()
+    assert _probed_paths(m_prober) == [Path("/cache/ep.mp3"), m_episode_copier.return_value.copy.return_value[1]]
     m_ams.return_value.save_all.assert_awaited_once()
     m_prep.return_value.preprocess.assert_awaited_once()
     m_trans.return_value.transcribe.assert_awaited_once()
@@ -1710,7 +1727,7 @@ async def test_branch_a_output_exists_short_circuits(tmp_path: Path) -> None:
         await pipeline.run()
 
     m_ep_dl.return_value.download.assert_not_called()
-    m_prober.return_value.probe.assert_not_called()
+    assert _probed_paths(m_prober) == [audio_file]  # only the existing output, never a source
     m_prep.return_value.preprocess.assert_not_called()
     m_trans.return_value.transcribe.assert_not_called()
     m_ad_detector.return_value.detect.assert_not_called()
@@ -1768,8 +1785,10 @@ async def test_branch_b_transcription_exists_no_output_with_ads() -> None:
         await pipeline.run()
 
     m_ep_dl.return_value.download.assert_awaited_once()
-    m_prober.return_value.probe.assert_awaited_once()
-    m_ams.return_value.save_all.assert_awaited_once()
+    assert _probed_paths(m_prober) == [Path("/cache/ep.mp3"), output_file]
+    # Same audio as transcribed: the stored reference is kept and nothing is reset.
+    m_ams.return_value.save_all.assert_not_called()
+    m_store.return_value.reset_episode.assert_not_called()
     m_prep.return_value.preprocess.assert_not_called()  # no preprocess in Branch B
     m_ts.return_value.get_segments_for_guid.assert_awaited_once_with("ep-1")
     m_topic_store.return_value.get_topic_for_guid.assert_awaited_once_with("ep-1")
@@ -1871,7 +1890,7 @@ async def test_branch_d_full_pipeline_with_ad_detection() -> None:
         await pipeline.run()
 
     m_ep_dl.return_value.download.assert_awaited_once()
-    m_prober.return_value.probe.assert_awaited_once()
+    assert _probed_paths(m_prober) == [Path("/cache/ep.mp3"), output_file]
     m_prep.return_value.preprocess.assert_awaited_once()
     m_trans.return_value.transcribe.assert_awaited_once()
     m_topic_ext.return_value.extract.assert_awaited_once()
@@ -1979,7 +1998,7 @@ async def test_branch_c_audio_exists_no_transcription_runs_ad_detection(
         pipeline = Pipeline(config)
         await pipeline.run()
 
-    m_prober.return_value.probe.assert_awaited_once()
+    assert _probed_paths(m_prober) == [cached_file, m_episode_copier.return_value.copy.return_value[1]]
     m_prep.return_value.preprocess.assert_awaited_once()
     m_trans.return_value.transcribe.assert_awaited_once()
     m_ad_detector.return_value.detect.assert_awaited_once()
@@ -2518,7 +2537,7 @@ async def test_guard5_cached_audio_transcribes_without_redownload(tmp_path: Path
         await Pipeline(config).run()
 
     m_ep_dl.return_value.download.assert_not_called()
-    m_prober.return_value.probe.assert_awaited_once()
+    assert _probed_paths(m_prober) == [cache_dir / "ep-1.mp3", m_episode_copier.return_value.copy.return_value[1]]
     m_trans.return_value.transcribe.assert_awaited_once()
 
 
@@ -3176,6 +3195,108 @@ async def test_guard2_logs_descriptive_error_when_probe_returns_none_and_cuts_ex
 
 
 # ---------------------------------------------------------------------------
+# Guard 2 re-download: cached transcript/ads are only reused for the same audio
+# ---------------------------------------------------------------------------
+
+
+def _meta(duration: float) -> AudioMetadata:
+    return AudioMetadata(guid="ep-1", duration=duration, codec="aac", channels=1, bitrate=32000)
+
+
+async def _run_guard2_redownload(
+    *, probed_duration: float, stored_metadata: list[AudioMetadata], cut_ranges: list[CutRange],
+) -> dict[str, MagicMock]:
+    """Run one episode through Guard 2 with only its raw audio missing.
+
+    Transcript, topic and ad detection are cached, so Guard 2 must re-download the audio.
+    """
+    config, ep, parsed = _branch_config(MagicMock())
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        (_, _, _, _, m_store, _, m_ams, _, m_ep_dl, m_prober, _,
+         m_trans, m_ad_store, m_topic_ext, _, m_ad_detector, m_ad_parser,
+         m_audio_editor, m_episode_copier) = mocks
+        _wire_branch_mocks(
+            *mocks,
+            episodes=[ep], parsed=parsed,
+            transcribed_guids={"ep-1"}, extracted_guids={"ep-1"},
+            ad_segments=[_DEFAULT_AD_SEGMENT], stored_metadata=stored_metadata,
+        )
+        m_ad_store.return_value.get_detected_guids = AsyncMock(return_value={"ep-1"})
+        m_ad_parser.return_value.parse = MagicMock(return_value=cut_ranges)
+        output_file = MagicMock()
+        output_file.stat.return_value.st_size = 0
+        m_audio_editor.return_value.edit = AsyncMock(return_value=output_file)
+        m_prober.return_value.probe = AsyncMock(return_value=_meta(probed_duration))
+        await Pipeline(config).run()
+    return {
+        "store": m_store.return_value, "ams": m_ams.return_value, "download": m_ep_dl.return_value.download,
+        "transcribe": m_trans.return_value.transcribe, "extract": m_topic_ext.return_value.extract,
+        "detect": m_ad_detector.return_value.detect, "edit": m_audio_editor.return_value.edit,
+        "copy": m_episode_copier.return_value.copy,
+    }
+
+
+async def test_guard2_redownload_with_different_duration_retranscribes_new_audio() -> None:
+    """A re-download with a different duration is transcribed and detected afresh.
+
+    Different dynamically inserted ads change the duration; cutting with the old transcript's
+    timestamps would land in show content.
+    """
+    m = await _run_guard2_redownload(
+        probed_duration=75.0, stored_metadata=[_meta(60.0)], cut_ranges=[_DEFAULT_CUT_RANGE],
+    )
+
+    m["store"].reset_episode.assert_awaited_once_with("ep-1", from_stage="transcribe")
+    m["download"].assert_awaited_once()  # the re-downloaded file is reused, not fetched again
+    m["transcribe"].assert_awaited_once_with("ep-1", Path("/cache/ep.mp3").parent / "ep.mono.m4a")
+    m["extract"].assert_awaited_once()
+    m["detect"].assert_awaited_once()
+    m["ams"].save_all.assert_awaited_once_with([_meta(75.0)])  # new reference for later re-downloads
+    m["edit"].assert_awaited_once()
+    assert m["edit"].await_args.kwargs["total_duration_s"] == 75.0
+
+
+async def test_guard2_redownload_without_stored_metadata_retranscribes() -> None:
+    """Without stored metadata the re-download cannot be verified, so it is treated as different."""
+    m = await _run_guard2_redownload(
+        probed_duration=60.0, stored_metadata=[], cut_ranges=[_DEFAULT_CUT_RANGE],
+    )
+
+    m["store"].reset_episode.assert_awaited_once_with("ep-1", from_stage="transcribe")
+    m["transcribe"].assert_awaited_once()
+    m["detect"].assert_awaited_once()
+
+
+async def test_guard2_redownload_with_different_duration_and_no_cuts_redetects_before_copying() -> None:
+    """Stale 'no ads' results are as wrong as stale cuts: the new audio may carry inserted ads."""
+    m = await _run_guard2_redownload(probed_duration=75.0, stored_metadata=[_meta(60.0)], cut_ranges=[])
+
+    m["transcribe"].assert_awaited_once()
+    m["detect"].assert_awaited_once()
+    m["copy"].assert_awaited_once()
+
+
+@pytest.mark.parametrize(("probed", "retranscribed"), [
+    (60.0, False),
+    (60.9, False),
+    (59.1, False),
+    (61.1, True),
+    (58.9, True),
+])
+async def test_guard2_redownload_duration_tolerance(probed: float, retranscribed: bool) -> None:  # noqa: FBT001
+    """Up to 1 s of difference is the same audio (cached results reused); more is new audio."""
+    m = await _run_guard2_redownload(
+        probed_duration=probed, stored_metadata=[_meta(60.0)], cut_ranges=[_DEFAULT_CUT_RANGE],
+    )
+
+    assert m["store"].reset_episode.await_count == int(retranscribed)
+    assert m["transcribe"].await_count == int(retranscribed)
+    assert m["detect"].await_count == int(retranscribed)
+    m["edit"].assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
 # _Stores counter field tests (02-01-01)
 # ---------------------------------------------------------------------------
 
@@ -3637,3 +3758,94 @@ def test_pipeline_passes_model_params_to_components() -> None:
     assert tr.call_args.kwargs["params"] == {"language": "de"}
     assert te.call_args.kwargs["params"] == {"temperature": 0.2}
     assert ad.call_args.kwargs["params"] == {"temperature": 0.1}
+
+
+# ---------------------------------------------------------------------------
+# Published itunes:duration comes from the produced output file
+# ---------------------------------------------------------------------------
+
+
+def _probe_by_path(output_path: object, output_duration: float) -> AsyncMock:
+    """Probe returning ``output_duration`` for the output file and 60 s for anything else."""
+    async def _probe(_guid: str, path: object) -> AudioMetadata:
+        return _meta(output_duration if path == output_path else 60.0)
+    return AsyncMock(side_effect=_probe)
+
+
+async def _run_with_output(
+    output_dir: Path | MagicMock, *, cut_ranges: list[CutRange], output_file: object, output_duration: float,
+) -> tuple[MagicMock, MagicMock]:
+    """Run one fresh episode through the full pipeline; return (episode store, publisher) mocks."""
+    config, ep, parsed = _branch_config(output_dir)
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        m_store, m_pub, m_prober = mocks[4], mocks[2], mocks[9]
+        m_ad_parser, m_audio_editor, m_episode_copier = mocks[16], mocks[17], mocks[18]
+        _wire_branch_mocks(
+            *mocks, episodes=[ep], parsed=parsed, transcribed_guids=set(),
+            ad_segments=[_DEFAULT_AD_SEGMENT],
+        )
+        m_ad_parser.return_value.parse = MagicMock(return_value=cut_ranges)
+        m_audio_editor.return_value.edit = AsyncMock(return_value=output_file)
+        m_episode_copier.return_value.copy = AsyncMock(
+            return_value=("ep-1", output_file, "http://localhost/my-podcast/22.03.2026-my-episode.mp3")
+        )
+        m_prober.return_value.probe = _probe_by_path(output_file, output_duration)
+        await Pipeline(config).run()
+    return m_store.return_value, m_pub.return_value
+
+
+def _output_file_mock() -> MagicMock:
+    output_file = MagicMock()
+    output_file.stat.return_value.st_size = 1234
+    return output_file
+
+
+async def test_edited_output_duration_is_published() -> None:
+    """After cutting, the feed must carry the cut file's length (2712.4 s → "2712"), not the source's."""
+    output_file = _output_file_mock()
+    store, pub = await _run_with_output(
+        MagicMock(), cut_ranges=[_DEFAULT_CUT_RANGE], output_file=output_file, output_duration=2712.4,
+    )
+
+    store.update_episode_url.assert_awaited_once_with("ep-1", ANY, 1234, duration="2712")
+    pub.update_episode_url.assert_awaited_once_with("My Podcast", "ep-1", ANY, 1234, duration="2712")
+
+
+async def test_copied_output_duration_is_published() -> None:
+    output_file = _output_file_mock()
+    store, pub = await _run_with_output(
+        MagicMock(), cut_ranges=[], output_file=output_file, output_duration=3599.6,
+    )
+
+    store.update_episode_url.assert_awaited_once_with("ep-1", ANY, 1234, duration="3600")
+    pub.update_episode_url.assert_awaited_once_with("My Podcast", "ep-1", ANY, 1234, duration="3600")
+
+
+async def test_existing_output_duration_is_published(tmp_path: Path) -> None:
+    """Guard 1 re-reads the existing file, so episodes cut before this was fixed get corrected too."""
+    existing = tmp_path / "my-podcast" / "22.03.2026-my-episode.mp3"
+    existing.parent.mkdir()
+    existing.write_bytes(b"x" * 10)
+    store, pub = await _run_with_output(
+        tmp_path, cut_ranges=[], output_file=existing, output_duration=1500.2,
+    )
+
+    store.update_episode_url.assert_awaited_once_with("ep-1", ANY, 10, duration="1500")
+    pub.update_episode_url.assert_awaited_once_with("My Podcast", "ep-1", ANY, 10, duration="1500")
+
+
+async def test_ad_detection_receives_episode_title_and_description() -> None:
+    ep = Episode(
+        guid="ep-1", url="https://example.com/ep.mp3", title="My Episode",
+        pub_date=datetime(2026, 3, 22, tzinfo=UTC), description="Sponsored by Acme.",
+    )
+    config, ep, parsed = _branch_config(MagicMock(), episode=ep)
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids=set())
+        await Pipeline(config).run()
+
+    mocks[15].return_value.detect.assert_awaited_once_with(
+        "ep-1", ANY, ANY, episode_title="My Episode", description="Sponsored by Acme.",
+    )

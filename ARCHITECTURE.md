@@ -173,6 +173,10 @@ Each episode is processed by a `while True` loop that checks what is missing and
 
 After each episode completes (success or failure), `episode.completed` or `episode.failed` is emitted on the event bus and per-feed counters in `RunState` are updated. After the loop, `_trim_output_dir` keeps only the newest `episodes_to_keep` files per feed folder.
 
+Cached transcripts and ad detections are only valid for the audio they were made from. When ad detection is cached but the raw audio is gone (a failed episode resumed in a later run, or a reprocess that keeps the transcript), the episode is re-downloaded and its probed duration compared with `episode_audio_metadata.duration`, which always describes the last transcribed audio. A difference above 1 s (e.g. different dynamically inserted ads) resets the episode from the `transcribe` stage and transcribes the new file, rather than cutting it with timestamps from another download.
+
+Whenever an episode is pointed at an output file (new edit, copy, or an existing output), that file is probed and its length is stored in `episodes.duration` and written to the item's `itunes:duration`, so the feed shows the length after ads were removed.
+
 Because an existing output file short-circuits the state machine, the API removes it whenever an episode must not be served or must be rebuilt: skip, reprocess and delete all delete the output file.
 
 ### Stage Details
@@ -184,7 +188,7 @@ Because an existing output file short-circuits the state machine, the API remove
 | Preprocess | `AudioPreprocessor` | Re-encodes to mono AAC at 32 kbps via ffmpeg. This is the format sent to the STT model. |
 | Transcribe | `EpisodeTranscriptor` | Calls `litellm.atranscription` with `response_format=verbose_json`. Long files are chunked at ~98 min to stay under the 25 MB Groq limit. Results stored in `transcriptions` + `transcription_segments`. |
 | Topic Extraction | `TopicExtractor` | Sends transcript + episode metadata to an LLM to extract show topic, hosts, and show name. Used as context for ad detection. |
-| Ad Detection | `AdDetector` | Sends transcript segments + topic context to an LLM with a structured JSON schema response. Returns time-coded ad segment candidates with confidence scores. |
+| Ad Detection | `AdDetector` | Sends transcript segments + topic context + episode title and description (show notes often name the sponsors) to an LLM with a structured JSON schema response. Returns time-coded ad segment candidates with confidence scores. |
 | Ad Parsing | `AdParser` | Converts raw LLM ad segment output into `CutRange` objects, filtering by `min_duration` and `min_confidence`. |
 | Audio Editing | `AudioEditor` | Builds an ffmpeg `atrim`+`concat` filter graph to remove cut ranges and re-encode the result to the configured output format. |
 | Copy | `EpisodeCopier` | When no ads are cut, copies the original (or preprocessed) audio to `output_dir/` and constructs the episode URL for the RSS feed. |

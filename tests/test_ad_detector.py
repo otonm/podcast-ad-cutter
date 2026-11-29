@@ -141,6 +141,39 @@ async def test_detect_with_none_topic_uses_placeholder(detector: AdDetector) -> 
     assert "unknown" in system_content
 
 
+async def _system_prompt(detector: AdDetector, **kwargs: object) -> str:
+    mock_resp = _make_response(content=_EMPTY_DETECTIONS)
+    with patch(
+        "components.ad_detector.litellm.acompletion", new=AsyncMock(return_value=mock_resp)
+    ) as mock_call:
+        await detector.detect("ep-1", _SEGMENTS, _TOPIC, **kwargs)
+    msgs = mock_call.call_args.kwargs["messages"]
+    return next(m["content"] for m in msgs if m["role"] == "system")
+
+
+async def test_detect_puts_topic_context_in_system_prompt(detector: AdDetector) -> None:
+    system_content = await _system_prompt(detector)
+    assert "Tech Talk" in system_content
+    assert "Alice, Bob" in system_content
+    assert "Hosts discuss AI advances." in system_content
+
+
+async def test_detect_puts_episode_title_and_description_in_system_prompt(detector: AdDetector) -> None:
+    """Show notes often list the episode's sponsors; the detector must see them."""
+    system_content = await _system_prompt(
+        detector,
+        episode_title="Episode 42: Robots",
+        description="This episode is sponsored by Acme and Globex.",
+    )
+    assert "Episode 42: Robots" in system_content
+    assert "This episode is sponsored by Acme and Globex." in system_content
+
+
+async def test_detect_without_title_or_description_leaks_no_none(detector: AdDetector) -> None:
+    system_content = await _system_prompt(detector, episode_title=None, description=None)
+    assert "None" not in system_content
+
+
 # ---------------------------------------------------------------------------
 # Model ID construction
 # ---------------------------------------------------------------------------

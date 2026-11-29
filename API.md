@@ -587,7 +587,7 @@ Filters combine with AND. Results are ordered by `pubdate DESC` (episodes with n
     "url": "https://example.com/ep1.mp3",
     "description": "...",
     "explicit": null,
-    "duration": 3600,
+    "duration": "3245",
     "image_url": null,
     "episode_type": null,
     "itunes_author": null,
@@ -611,6 +611,8 @@ Filters combine with AND. Results are ordered by `pubdate DESC` (episodes with n
 `pipeline_state` is one of: `pending`, `downloaded`, `transcribed`, `processed`, `complete`, `skipped`. See §1.3 for resolution logic.
 
 `feed_slug` is a computed field not stored in the DB (derived from `podcast` title).
+
+`duration` is the `itunes:duration` string published in the feed. Until an output file exists it is the source feed's value (any iTunes format, e.g. `"01:00:00"`); once the episode is complete it is the output file's length in whole seconds (e.g. `"3245"`), so it reflects removed ads.
 
 **Error responses:**
 

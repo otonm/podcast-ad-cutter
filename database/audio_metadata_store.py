@@ -45,7 +45,10 @@ class AudioMetadataStore:
         return {row[0] for row in rows}
 
     async def save_all(self, records: list[AudioMetadata]) -> None:
-        """Persist probe results, silently skipping any duplicate GUIDs.
+        """Persist probe results, replacing any existing row for the same GUID.
+
+        The stored row must describe the audio that was last transcribed: the
+        pipeline compares a re-downloaded file against it.
 
         Args:
             records: Metadata records to persist.  Empty list is a no-op.
@@ -55,8 +58,10 @@ class AudioMetadataStore:
             return
         rows = [(r.guid, r.duration, r.codec, r.channels, r.bitrate) for r in records]
         await self._conn.executemany(
-            "INSERT OR IGNORE INTO episode_audio_metadata "
-            "(guid, duration, codec, channels, bitrate) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO episode_audio_metadata "
+            "(guid, duration, codec, channels, bitrate) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(guid) DO UPDATE SET duration = excluded.duration, codec = excluded.codec, "
+            "channels = excluded.channels, bitrate = excluded.bitrate",
             rows,
         )
         await self._conn.commit()

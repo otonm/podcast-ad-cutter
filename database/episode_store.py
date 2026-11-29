@@ -268,7 +268,9 @@ class EpisodeStore:
             logger.warning(f"Episode {guid!r}: reset requested but not found in DB")
         return found
 
-    async def update_episode_url(self, guid: str, new_url: str, length: int = 0) -> None:
+    async def update_episode_url(
+        self, guid: str, new_url: str, length: int = 0, *, duration: str | None = None
+    ) -> None:
         """Replace the enclosure URL and file size for a specific episode.
 
         Called by the pipeline after a processed audio file has been created,
@@ -279,11 +281,12 @@ class EpisodeStore:
             guid: The episode's unique identifier.
             new_url: URL of the locally processed audio file.
             length: File size in bytes of the processed audio file.
+            duration: ``itunes:duration`` of the processed file; ``None`` keeps the stored one.
 
         """
         await self._conn.execute(
-            "UPDATE episodes SET url = ?, length = ? WHERE guid = ?",
-            (new_url, length, guid),
+            "UPDATE episodes SET url = ?, length = ?, duration = COALESCE(?, duration) WHERE guid = ?",
+            (new_url, length, duration, guid),
         )
         await self._conn.commit()
         logger.info(f"Episode '{guid}': enclosure URL updated to {new_url!r}")

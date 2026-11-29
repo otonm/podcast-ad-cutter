@@ -747,3 +747,27 @@ async def test_get_episode_location(db_path: Path, episodes: list[Episode]) -> N
         assert pubdate is not None
         assert pubdate.startswith("2024-01-01")
         assert await store.get_episode_location("nope") is None
+
+
+async def test_update_episode_url_stores_duration(db_path: Path, episodes: list[Episode]) -> None:
+    """The processed file's duration replaces the source duration in the published episode."""
+    async with Database(db_path) as db:
+        store = EpisodeStore(db.conn)
+        await store.save_episodes("My Podcast", episodes)
+        await store.update_episode_url("guid-1", "https://local/p.mp3", 100, duration="3245")
+        result = await store.get_episodes_for_feed("My Podcast", limit=10)
+
+    ep1 = next(e for e in result if e.guid == "guid-1")
+    assert (ep1.url, ep1.length, ep1.duration) == ("https://local/p.mp3", 100, "3245")
+
+
+async def test_update_episode_url_without_duration_keeps_source_duration(
+    db_path: Path, episodes: list[Episode]
+) -> None:
+    async with Database(db_path) as db:
+        store = EpisodeStore(db.conn)
+        await store.save_episodes("My Podcast", episodes)
+        await store.update_episode_url("guid-1", "https://local/p.mp3")
+        result = await store.get_episodes_for_feed("My Podcast", limit=10)
+
+    assert next(e for e in result if e.guid == "guid-1").duration == "01:00:00"

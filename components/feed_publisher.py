@@ -153,7 +153,7 @@ class FeedPublisher:
         return output_path
 
     async def update_episode_url(
-        self, feed_title: str, guid: str, new_url: str, length: int = 0
+        self, feed_title: str, guid: str, new_url: str, length: int = 0, *, duration: str | None = None
     ) -> Path:
         """Update the enclosure URL and file size for a single episode in an already-published feed.
 
@@ -166,6 +166,7 @@ class FeedPublisher:
             guid: ``<guid>`` value that identifies the episode to update.
             new_url: New enclosure URL (e.g. the local processed-file URL).
             length: File size in bytes for the enclosure length attribute.
+            duration: New ``itunes:duration`` text; ``None`` leaves the item's duration as is.
 
         Returns:
             Path to the updated ``.rss`` file.
@@ -192,6 +193,11 @@ class FeedPublisher:
                 enclosure.set("url", new_url)
                 enclosure.set("type", self._mime_type(new_url))
                 enclosure.set("length", str(length))
+                if duration is not None:
+                    duration_el = item.find(f"{{{_ITUNES}}}duration")
+                    if duration_el is None:
+                        duration_el = ET.SubElement(item, f"{{{_ITUNES}}}duration")
+                    duration_el.text = duration
                 ET.indent(root, space="  ")
                 updated_xml = ET.tostring(root, encoding="unicode", xml_declaration=True)
                 tmp_path = feed_path.with_suffix(".rss.tmp")

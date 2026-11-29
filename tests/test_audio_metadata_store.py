@@ -54,19 +54,27 @@ async def test_save_all_empty_is_noop(db_path: Path) -> None:
     assert result == set()
 
 
-async def test_save_all_insert_or_ignore(db_path: Path) -> None:
-    """Saving the same record twice must not raise and must store exactly one row."""
+async def test_save_all_replaces_existing_row(db_path: Path) -> None:
+    """A second save for the same GUID replaces the row.
+
+    The stored metadata must describe the most recently transcribed audio, which the pipeline
+    compares re-downloads against.
+    """
     async with Database(db_path) as db:
         ep_store = EpisodeStore(db.conn)
         await ep_store.save_episodes("pod", [_ep("ep-1")])
         meta_store = AudioMetadataStore(db.conn)
         await meta_store.save_all([_meta("ep-1")])
-        await meta_store.save_all([_meta("ep-1")])  # second save — must be silently ignored
+        await meta_store.save_all([
+            AudioMetadata(guid="ep-1", duration=300.0, codec="mp3", channels=1, bitrate=64000)
+        ])
 
     async with aiosqlite.connect(db_path) as conn:
-        cursor = await conn.execute("SELECT COUNT(*) FROM episode_audio_metadata")
-        (count,) = await cursor.fetchone()  # type: ignore[misc]
-    assert count == 1
+        cursor = await conn.execute(
+            "SELECT guid, duration, codec, channels, bitrate FROM episode_audio_metadata"
+        )
+        rows = await cursor.fetchall()
+    assert rows == [("ep-1", 300.0, "mp3", 1, 64000)]
 
 
 async def test_save_all_stores_correct_values(db_path: Path) -> None:
