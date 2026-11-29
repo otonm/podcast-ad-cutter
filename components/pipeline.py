@@ -611,8 +611,9 @@ class Pipeline:
                         try:
                             silences = await self._silence_detector.detect(episode.guid, raw_path, meta.duration)
                         except FfmpegError as exc:
+                            reason = "; ".join([exc.message, *exc.stderr.strip().splitlines()[-1:]])
                             logger.warning(
-                                f"Episode '{episode.guid}': silence detection failed ({exc.message}); cutting unsnapped"
+                                f"Episode '{episode.guid}': silence detection failed ({reason}); cutting unsnapped"
                             )
                             silences = []
                         cut_ranges = snap_to_silence(cut_ranges, silences, round(meta.duration * 1000))

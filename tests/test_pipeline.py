@@ -3951,3 +3951,17 @@ async def test_silence_detection_skipped_when_nothing_to_cut(silence_detector: M
 
     silence_detector.detect.assert_not_called()
     mocks[18].return_value.copy.assert_awaited_once()
+
+
+async def test_silence_detection_failure_warning_names_ffmpeg_reason(
+    silence_detector: MagicMock, caplog: pytest.LogCaptureFixture,
+) -> None:
+    silence_detector.detect = AsyncMock(side_effect=FfmpegError(
+        "ffmpeg exited with code 1",
+        stderr="Input #0, mp3\n[mp3 @ 0x1] Invalid data found when processing input\n",
+    ))
+    with caplog.at_level(logging.WARNING, logger="components.pipeline"):
+        await _run_fresh_with_cuts([CutRange(9_000, 30_000)])
+
+    warning = next(r.message for r in caplog.records if "silence detection failed" in r.message)
+    assert "Invalid data found when processing input" in warning
