@@ -68,6 +68,11 @@ class EpisodeCopier:
             return (guid, dest, new_url)
 
         dest.parent.mkdir(parents=True, exist_ok=True)
-        await asyncio.to_thread(shutil.copy2, src, dest)
+        partial = dest.with_name("." + dest.name)  # copy, then rename: never a half-copied dest
+        try:
+            await asyncio.to_thread(shutil.copy2, src, partial)
+            await asyncio.to_thread(partial.replace, dest)
+        finally:
+            partial.unlink(missing_ok=True)
         logger.info(f"Episode '{guid}': copied to {dest}")
         return (guid, dest, new_url)

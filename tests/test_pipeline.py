@@ -4029,3 +4029,34 @@ async def test_matching_redownload_reuses_cached_transcript() -> None:
     mocks[11].return_value.transcribe.assert_not_called()
     mocks[15].return_value.detect.assert_awaited_once()
     assert mocks[17].return_value.edit.await_args.kwargs["total_duration_s"] == 60.0
+
+
+async def test_trim_output_dir_removes_partial_files(tmp_path: Path) -> None:
+    """A partial (dot) file from a crashed write is removed and never takes an episode's slot."""
+    feed_dir = tmp_path / "my-feed"
+    feed_dir.mkdir()
+    a = feed_dir / "23.03.2026-episode-a.mp3"
+    b = feed_dir / "22.03.2026-episode-b.mp3"
+    partial = feed_dir / ".24.03.2026-episode-new.mp3"
+    for f in (a, b, partial):
+        f.write_bytes(b"x")
+
+    await _make_trim_pipeline(tmp_path)._trim_output_dir(feed_dir, 3)  # room for all three
+
+    assert a.exists()
+    assert b.exists()
+    assert not partial.exists()
+
+
+async def test_guard1_ignores_partial_files(tmp_path: Path) -> None:
+    """Only a hidden partial output exists: the episode is not treated as complete."""
+    partial = tmp_path / "my-podcast" / ".22.03.2026-my-episode.mp3"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"half")
+    config, ep, parsed = _branch_config(tmp_path)
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids=set())
+        await Pipeline(config).run()
+
+    mocks[8].return_value.download.assert_awaited_once()

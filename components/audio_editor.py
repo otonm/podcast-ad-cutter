@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -109,6 +110,9 @@ class AudioEditor:
             for start, end in keep_segments
         )
 
+        # Encode to a hidden file beside dest, then rename: a crash mid-encode never leaves
+        # something the next run (or a podcast app) takes for a finished episode.
+        partial = dest.with_name("." + dest.name)
         args = [
             "-i", str(input_path),
             "-filter_complex", filter_complex,
@@ -118,10 +122,14 @@ class AudioEditor:
             "-b:a", self._bitrate,
             "-map_metadata", "-1",
             "-y",
-            str(dest),
+            str(partial),
         ]
 
-        await Ffmpeg().run(args, on_progress=self._on_progress(guid), duration=kept_duration)
+        try:
+            await Ffmpeg().run(args, on_progress=self._on_progress(guid), duration=kept_duration)
+            await asyncio.to_thread(partial.replace, dest)
+        finally:
+            partial.unlink(missing_ok=True)
         logger.info(f"Episode '{guid}': edited audio saved to {dest}")
         return dest
 

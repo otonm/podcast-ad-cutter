@@ -30,6 +30,12 @@ def _seg(start_ms: int, end_ms: int) -> CutRange:
     return CutRange(start_ms=start_ms, end_ms=end_ms)
 
 
+async def _ffmpeg_writes_output(args: list[str], **_kwargs: object) -> str:
+    """Fake Ffmpeg.run that, like real ffmpeg, creates its output file (the last arg)."""
+    Path(args[-1]).write_bytes(b"audio")
+    return ""
+
+
 @pytest.fixture
 def editor(tmp_path: Path) -> AudioEditor:
     return _make_editor(tmp_path)
@@ -70,7 +76,7 @@ async def test_all_ads_returns_none(editor: AudioEditor, input_path: Path) -> No
 async def test_qualifying_segment_returns_path(editor: AudioEditor, input_path: Path) -> None:
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_cls.return_value.run = AsyncMock(return_value=None)
+        mock_cls.return_value.run = AsyncMock(side_effect=_ffmpeg_writes_output)
         result = await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                                    total_duration_s=3600.0)
     assert result is not None
@@ -81,7 +87,7 @@ async def test_qualifying_segment_creates_output_dir(tmp_path: Path, input_path:
     editor = _make_editor(tmp_path)
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_cls.return_value.run = AsyncMock(return_value=None)
+        mock_cls.return_value.run = AsyncMock(side_effect=_ffmpeg_writes_output)
         result = await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                                    total_duration_s=3600.0)
     assert result is not None
@@ -91,7 +97,7 @@ async def test_qualifying_segment_creates_output_dir(tmp_path: Path, input_path:
 async def test_qualifying_segment_uses_filter_complex(editor: AudioEditor, input_path: Path) -> None:
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -102,7 +108,7 @@ async def test_qualifying_segment_uses_filter_complex(editor: AudioEditor, input
 async def test_filter_complex_contains_atrim(editor: AudioEditor, input_path: Path) -> None:
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -114,7 +120,7 @@ async def test_filter_complex_contains_atrim(editor: AudioEditor, input_path: Pa
 async def test_filter_complex_contains_asetpts(editor: AudioEditor, input_path: Path) -> None:
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -126,7 +132,7 @@ async def test_filter_complex_contains_asetpts(editor: AudioEditor, input_path: 
 async def test_atrim_times_in_seconds(editor: AudioEditor, input_path: Path) -> None:
     seg = _seg(60000, 90000)  # 60s to 90s
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -140,7 +146,7 @@ async def test_atrim_times_in_seconds(editor: AudioEditor, input_path: Path) -> 
 async def test_two_ads_produce_three_keep_segments(editor: AudioEditor, input_path: Path) -> None:
     segs = [_seg(60000, 90000), _seg(300000, 330000)]
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, segs, FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -153,7 +159,7 @@ async def test_two_ads_produce_three_keep_segments(editor: AudioEditor, input_pa
 async def test_overlapping_segments_merged(editor: AudioEditor, input_path: Path) -> None:
     segs = [_seg(60000, 120000), _seg(90000, 150000)]  # overlapping
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, segs, FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -183,7 +189,7 @@ async def test_idempotent_skip_returns_path(tmp_path: Path, input_path: Path) ->
 async def test_uses_mp3_codec(editor: AudioEditor, input_path: Path) -> None:
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -195,7 +201,7 @@ async def test_uses_m4a_codec(tmp_path: Path, input_path: Path) -> None:
     editor = _make_editor(tmp_path, file_type="m4a")
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_run = AsyncMock(return_value=None)
+        mock_run = AsyncMock(side_effect=_ffmpeg_writes_output)
         mock_cls.return_value.run = mock_run
         await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                           total_duration_s=3600.0)
@@ -218,7 +224,7 @@ async def test_filename_uses_feed_publisher_format(editor: AudioEditor, input_pa
     from components.feed_publisher import FeedPublisher
     seg = _seg(60000, 90000)
     with patch("components.audio_editor.Ffmpeg") as mock_cls:
-        mock_cls.return_value.run = AsyncMock(return_value=None)
+        mock_cls.return_value.run = AsyncMock(side_effect=_ffmpeg_writes_output)
         result = await editor.edit(GUID, input_path, [seg], FEED_SLUG, PUB_DATE, TITLE,
                                    total_duration_s=3600.0)
     expected_name = FeedPublisher.episode_filename(PUB_DATE, TITLE, "mp3")
@@ -298,3 +304,46 @@ async def test_edit_real_ffmpeg_cut_duration_and_fade(tmp_path: Path) -> None:
     pcm = array.array("h", await _ffmpeg("-i", str(out_path), "-f", "s16le", "-ac", "1", "-ar", str(rate), "-"))
     assert len(pcm) / rate == pytest.approx(8.0, abs=0.01)
     assert _rms(pcm, 3.98, 4.02, rate) < 0.3 * _rms(pcm, 1.0, 2.0, rate)
+
+
+# ---------------------------------------------------------------------------
+# Atomic output: written to a hidden temp file, then renamed
+# ---------------------------------------------------------------------------
+
+
+async def test_edit_writes_to_temp_then_renames(tmp_path: Path, input_path: Path) -> None:
+    editor = _make_editor(tmp_path)
+    written: list[Path] = []
+
+    async def fake_run(args: list[str], **_kwargs: object) -> str:
+        out = Path(args[-1])
+        written.append(out)
+        out.write_bytes(b"cut audio")
+        return ""
+
+    with patch("components.audio_editor.Ffmpeg") as mock_cls:
+        mock_cls.return_value.run = AsyncMock(side_effect=fake_run)
+        dest = await editor.edit(GUID, input_path, [_seg(60000, 90000)], FEED_SLUG, PUB_DATE, TITLE,
+                                 total_duration_s=3600.0)
+
+    assert dest is not None
+    assert written == [dest.with_name("." + dest.name)]
+    assert sorted(p.name for p in dest.parent.iterdir()) == [dest.name]
+    assert dest.read_bytes() == b"cut audio"
+
+
+async def test_edit_failure_leaves_no_output_file(tmp_path: Path, input_path: Path) -> None:
+    """A crash mid-encode must not leave anything a later run would take for a finished file."""
+    editor = _make_editor(tmp_path)
+
+    async def failing_run(args: list[str], **_kwargs: object) -> str:
+        Path(args[-1]).write_bytes(b"half")
+        raise FfmpegError("ffmpeg exited with code 1")
+
+    with patch("components.audio_editor.Ffmpeg") as mock_cls:
+        mock_cls.return_value.run = AsyncMock(side_effect=failing_run)
+        with pytest.raises(FfmpegError):
+            await editor.edit(GUID, input_path, [_seg(60000, 90000)], FEED_SLUG, PUB_DATE, TITLE,
+                              total_duration_s=3600.0)
+
+    assert list((tmp_path / "output" / FEED_SLUG).iterdir()) == []

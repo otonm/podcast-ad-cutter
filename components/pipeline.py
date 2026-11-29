@@ -840,8 +840,14 @@ class Pipeline:
             except ValueError:
                 return datetime.min  # noqa: DTZ901
 
+        files = [f for f in output_feed_dir.iterdir() if f.is_file()]  # noqa: ASYNC240
+        # Hidden files are partial writes from a crashed encode/copy (the feed's episodes
+        # are processed by now, so none is in flight): remove them, never count them.
+        for partial in [f for f in files if f.name.startswith(".")]:
+            partial.unlink()
+            logger.info(f"[{output_feed_dir.name}] removed partial output file: {partial.name}")
         files = sorted(
-            [f for f in output_feed_dir.iterdir() if f.is_file()],  # noqa: ASYNC240
+            [f for f in files if not f.name.startswith(".")],
             key=lambda f: _pub_date_from_stem(f.stem),
             reverse=True,
         )
