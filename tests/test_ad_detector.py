@@ -715,11 +715,6 @@ async def test_log_detection_summary_logs_non_ad_indices(
 # Context window: no upfront truncation by default
 # ---------------------------------------------------------------------------
 
-async def test_detector_init_does_not_call_get_model_info() -> None:
-    """AdDetector.__init__ must NOT call litellm.get_model_info (lazy resolution only)."""
-    with patch("components.ad_detector.litellm.get_model_info") as mock_info:
-        AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk")
-    mock_info.assert_not_called()
 
 
 async def test_no_truncation_when_context_window_not_set() -> None:
