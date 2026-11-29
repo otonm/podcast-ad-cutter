@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import replace
@@ -39,6 +40,10 @@ _COMPLETION_RESERVE_TOKENS = 512
 # inside at least one window.
 _WINDOW_MS = 600_000
 _OVERLAP_MS = 180_000
+
+# Waits before resending a rate-limited call. Windows are sent back to back, which can
+# exceed a provider's tokens-per-minute limit (e.g. Groq free tier); limits reset per minute.
+_RATE_LIMIT_WAITS_S = (15, 30, 60)
 
 
 def _make_windows(
@@ -351,37 +356,50 @@ class AdDetector:
     ) -> litellm.ModelResponse:
         """Call litellm.acompletion; translate retryable API errors into internal sentinels.
 
+        A rate-limited call (e.g. a tokens-per-minute limit hit by back-to-back
+        windows) is resent after each wait in :data:`_RATE_LIMIT_WAITS_S`.
+
         Raises:
             _JsonValidateFailedError: When Groq rejects the JSON schema (retryable).
-            AdDetectionError: On any other API-level failure (non-retryable).
+            _ContextWindowExceededError: When the prompt does not fit the model's context.
+            AdDetectionError: On any other API-level failure, or a rate limit that outlasts the waits.
 
         """
         response_format = AdDetectionResponseSchema if use_schema else None
         reasoning_effort = "high" if use_reasoning else None
-        try:
-            return await acompletion_with_param_fallback(
-                self._unsupported_params,
-                **{
-                    "reasoning_effort": reasoning_effort,
-                    "temperature": 0.3,
-                    **self._params,  # user params override defaults, never the fixed keys below
-                    "model": self._model_id,
-                    "messages": messages,
-                    "response_format": response_format,
-                    "api_key": self._api_key,
-                    "drop_params": True,
-                },
-            )
-        except litellm.ContextWindowExceededError as exc:
-            raise _ContextWindowExceededError from exc
-        except litellm.BadRequestError as exc:
-            if "json_validate_failed" in str(exc):
-                raise _JsonValidateFailedError from exc
-            msg = f"litellm.acompletion failed for '{guid}': {exc}"
-            raise AdDetectionError(msg) from exc
-        except Exception as exc:
-            msg = f"litellm.acompletion failed for '{guid}': {exc}"
-            raise AdDetectionError(msg) from exc
+        for wait_s in (*_RATE_LIMIT_WAITS_S, None):
+            try:
+                return await acompletion_with_param_fallback(
+                    self._unsupported_params,
+                    **{
+                        "reasoning_effort": reasoning_effort,
+                        "temperature": 0.3,
+                        **self._params,  # user params override defaults, never the fixed keys below
+                        "model": self._model_id,
+                        "messages": messages,
+                        "response_format": response_format,
+                        "api_key": self._api_key,
+                        "drop_params": True,
+                    },
+                )
+            except litellm.ContextWindowExceededError as exc:
+                raise _ContextWindowExceededError from exc
+            except litellm.BadRequestError as exc:
+                if "json_validate_failed" in str(exc):
+                    raise _JsonValidateFailedError from exc
+                msg = f"litellm.acompletion failed for '{guid}': {exc}"
+                raise AdDetectionError(msg) from exc
+            except litellm.RateLimitError as exc:
+                if wait_s is None:
+                    msg = f"litellm.acompletion rate-limited for '{guid}' after {len(_RATE_LIMIT_WAITS_S)} waits: {exc}"
+                    raise AdDetectionError(msg) from exc
+                logger.warning(f"Ad detection for '{guid}' rate-limited; resending in {wait_s}s")
+                await asyncio.sleep(wait_s)
+            except Exception as exc:
+                msg = f"litellm.acompletion failed for '{guid}': {exc}"
+                raise AdDetectionError(msg) from exc
+        msg = f"Ad detection failed for '{guid}': unreachable"  # pragma: no cover
+        raise AdDetectionError(msg)  # pragma: no cover
 
     def _parse_response(self, content: str, guid: str) -> list[AdSegmentDetection]:
         data = json.loads(content)

@@ -1055,3 +1055,32 @@ async def test_detect_logs_each_window(caplog: pytest.LogCaptureFixture) -> None
         "Ad detection 'ep-1': window 3/4 segments 14-23: 0 ad(s)",
         "Ad detection 'ep-1': window 4/4 segments 21-24: 0 ad(s)",
     ]
+
+
+def _rate_limit_error() -> litellm.RateLimitError:
+    return litellm.RateLimitError(message="Rate limit reached: tokens per minute", llm_provider="groq", model="m")
+
+
+async def test_rate_limited_call_waits_and_resends() -> None:
+    """Back-to-back windows can hit a tokens-per-minute limit; the call waits and is resent."""
+    fake, calls = _scripted({0: [_rate_limit_error(), _rate_limit_error(), _ads([2, 3])]})
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector.asyncio.sleep", new=AsyncMock()) as mock_sleep,
+    ):
+        _, detections, _ = await _make_detector(max_retries=1).detect("ep-1", _minute_segments(5), _TOPIC)
+    assert [c.args[0] for c in mock_sleep.await_args_list] == [15, 30]
+    assert len(calls) == 3  # waits do not use up max_retries=1
+    assert [d.indices for d in detections] == [[2, 3]]
+
+
+async def test_rate_limit_that_persists_fails_detection() -> None:
+    fake, _ = _scripted({0: [_rate_limit_error()] * 4})
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector.asyncio.sleep", new=AsyncMock()) as mock_sleep,
+        pytest.raises(AdDetectionError) as exc_info,
+    ):
+        await _make_detector().detect("ep-1", _minute_segments(5), _TOPIC)
+    assert [c.args[0] for c in mock_sleep.await_args_list] == [15, 30, 60]
+    assert "ep-1" in exc_info.value.message
