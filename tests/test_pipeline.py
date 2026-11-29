@@ -19,7 +19,7 @@ from models.ad_detection import AdDetectionCost, AdSegment, AdSegmentDetection, 
 from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, PublisherInput
 from models.topic import TopicExtraction, TopicExtractionCost
 from models.transcription import Transcription, TranscriptionCost, TranscriptionSegment
-from utils.exceptions import FfmpegError, TranscriptionError
+from utils.exceptions import AdDetectionError, FfmpegError, TranscriptionError
 
 
 @pytest.fixture(autouse=True)
@@ -3988,3 +3988,17 @@ async def test_changed_redownload_is_caught_before_detecting_on_the_stale_transc
     mocks[8].return_value.download.assert_awaited_once()
     mocks[11].return_value.transcribe.assert_awaited_once()
     mocks[15].return_value.detect.assert_awaited_once()
+
+
+async def test_failed_ad_detection_still_records_its_cost() -> None:
+    config, ep, parsed = _branch_config(MagicMock())
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids=set())
+        mocks[15].return_value.detect = AsyncMock(side_effect=AdDetectionError("window 3 failed", cost=0.004))
+        await Pipeline(config).run()
+
+    mocks[7].return_value.save_cost.assert_any_await(
+        AdDetectionCost(provider="openai", model="gpt-4o-mini", cost=0.004), guid="ep-1"
+    )
+    mocks[12].return_value.mark_detected.assert_not_called()

@@ -1173,3 +1173,32 @@ async def test_single_segment_over_budget_is_never_sent() -> None:
         await det.detect("ep-1", _minute_segments(25), _TOPIC)
     assert all(3 not in c for c in calls)
     assert "ep-1" in exc_info.value.message
+    assert exc_info.value.cost == pytest.approx(0.002 * len(calls))  # windows sent before the failure
+
+
+async def test_failed_detection_reports_cost_of_calls_already_made() -> None:
+    """Windows 1-2 succeed (0.002 each), window 3 fails all 3 attempts (0.002 each)."""
+    with pytest.raises(AdDetectionError) as exc_info:
+        await _detect(_minute_segments(25), {14: ["not json"] * 3})
+    assert exc_info.value.cost == pytest.approx(0.010)
+
+
+async def test_cost_of_attempts_before_a_context_overflow_is_kept() -> None:
+    """The cost of attempts made before a window overflows is not lost when it is split.
+
+    Attempt 1 is unparseable (0.002), attempt 2 overflows the grown context; both halves then
+    succeed (0.002 each).
+    """
+    (_, _, cost), _ = await _detect(_minute_segments(9), {0: ["not json", _make_context_window_error()]})
+    assert cost.cost == pytest.approx(0.006)
+
+
+async def test_prompt_too_large_reports_no_cost() -> None:
+    det = _make_detector(context_window=1000)
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock()),
+        patch("components.ad_detector.litellm.token_counter", return_value=5000),
+        pytest.raises(AdDetectionError) as exc_info,
+    ):
+        await det.detect("ep-1", _minute_segments(25), _TOPIC)
+    assert exc_info.value.cost == 0.0

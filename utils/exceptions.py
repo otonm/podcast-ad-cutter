@@ -42,8 +42,12 @@ class TopicExtractionError(PodcastAdCutterError):
 
 
 class AdDetectionError(PodcastAdCutterError):
-    """Raised when an ad detection LLM call fails."""
+    """Raised when an ad detection LLM call fails.
 
-    def __init__(self, message: str) -> None:
+    ``cost`` is what the LLM calls made before the failure cost, so it can still be recorded.
+    """
+
+    def __init__(self, message: str, cost: float = 0.0) -> None:
         super().__init__(message)
         self.message = message
+        self.cost = cost

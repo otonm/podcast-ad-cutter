@@ -486,7 +486,7 @@ class AdDetector:
             raise AdDetectionError(msg)
         pending = _make_windows(segments, _WINDOW_MS, _OVERLAP_MS)
         found: list[AdSegmentDetection] = []
-        total_cost = 0.0
+        costs: list[float] = []  # every completed call of every window, kept even if a later one fails
         windows_done, windows_total = 0, len(pending)
         while pending:
             window = pending.pop(0)
@@ -495,23 +495,25 @@ class AdDetector:
                 if len(window) == 1:
                     msg = f"Segment {window.start} of '{guid}' alone exceeds context_window={self._context_window}"
                     logger.error(f"Skipping ad detection for '{guid}': {msg}")
-                    raise AdDetectionError(msg)
+                    raise AdDetectionError(msg, cost=sum(costs))
                 logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeds context_window, splitting")
                 pending[:0] = _split_window(window)
                 windows_total += 1
                 continue
             try:
-                detections, cost = await self._detect_window(guid, system_prompt, user_content)
+                detections = await self._detect_window(guid, system_prompt, user_content, costs)
+            except AdDetectionError as exc:
+                exc.cost = sum(costs)
+                raise
             except _ContextWindowExceededError as exc:
                 if len(window) == 1:
                     msg = f"Context window exceeded for '{guid}' by a single segment ({window.start})"
                     logger.error(f"Skipping ad detection for '{guid}': {msg}")
-                    raise AdDetectionError(msg) from exc
+                    raise AdDetectionError(msg, cost=sum(costs)) from exc
                 logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeded the context, splitting")
                 pending[:0] = _split_window(window)
                 windows_total += 1
                 continue
-            total_cost += cost
             clipped = [
                 replace(d, indices=inside) for d in detections if (inside := [i for i in d.indices if i in window])
             ]
@@ -528,12 +530,15 @@ class AdDetector:
             logger.info(f"Detected {len(kept)} ad segment(s) for '{guid}'")
         else:
             logger.info(f"No ads detected for '{guid}'")
-        return (guid, kept, AdDetectionCost(provider=self._provider, model=self._model, cost=total_cost))
+        return (guid, kept, AdDetectionCost(provider=self._provider, model=self._model, cost=sum(costs)))
 
     async def _detect_window(
-        self, guid: str, system_prompt: str, user_content: str
-    ) -> tuple[list[AdSegmentDetection], float]:
-        """Run one window through the LLM with the retry policy; return (detections, cost).
+        self, guid: str, system_prompt: str, user_content: str, costs: list[float]
+    ) -> list[AdSegmentDetection]:
+        """Run one window through the LLM with the retry policy; return its detections.
+
+        The cost of every completed call is appended to ``costs`` as it happens, so it
+        survives a later failure.
 
         Raises:
             _ContextWindowExceededError: The window does not fit the model's context (not retried).
@@ -541,7 +546,6 @@ class AdDetector:
 
         """
         messages = self._build_messages(system_prompt, user_content)
-        total_cost = 0.0
         use_schema = True
         use_reasoning = self._reasoning_supported
         single_index_retry_done = False
@@ -565,7 +569,7 @@ class AdDetector:
                 use_schema = False
                 continue
 
-            total_cost += compute_completion_cost(response, self._model_id)
+            costs.append(compute_completion_cost(response, self._model_id))
             content = response.choices[0].message.content
             logger.debug(f"LLM raw response content for '{guid}': {content}")
 
@@ -618,7 +622,7 @@ class AdDetector:
                 use_schema = False
                 continue
 
-            return detections, total_cost
+            return detections
 
         msg = f"Ad detection failed for '{guid}': exhausted retries"  # pragma: no cover
         raise AdDetectionError(msg)  # pragma: no cover

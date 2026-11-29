@@ -38,10 +38,10 @@ from database.cost_tracking_store import CostTrackingStore
 from database.episode_store import EpisodeStore
 from database.topic_store import TopicStore
 from database.transcription_store import TranscriptionStore
-from models.ad_detection import AdSegment
+from models.ad_detection import AdDetectionCost, AdSegment
 from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, PublisherInput
 from utils.episode_log import close_episode_log, open_episode_log, rotate_episode_logs
-from utils.exceptions import FfmpegError
+from utils.exceptions import AdDetectionError, FfmpegError
 
 if TYPE_CHECKING:
     import asyncio
@@ -659,10 +659,19 @@ class Pipeline:
                     )
                     segment_map = dict(enumerate(t_segments))
                     self._emit_stage(episode.guid, "ad-detect", "started", feed_slug)
-                    _, detections, ad_cost = await self._ad_detector.detect(
-                        episode.guid, t_segments, topic,
-                        episode_title=episode.title, description=episode.description,
-                    )
+                    try:
+                        _, detections, ad_cost = await self._ad_detector.detect(
+                            episode.guid, t_segments, topic,
+                            episode_title=episode.title, description=episode.description,
+                        )
+                    except AdDetectionError as exc:
+                        if exc.cost:  # the calls made before the failure were still billed
+                            ad_cfg = self._config.app.models.ad_detection
+                            await stores.cost.save_cost(
+                                AdDetectionCost(provider=ad_cfg.provider, model=ad_cfg.model, cost=exc.cost),
+                                guid=episode.guid,
+                            )
+                        raise
                     ad_segments = [
                         AdSegment(
                             guid=episode.guid,
