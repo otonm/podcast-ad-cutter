@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -19,6 +21,16 @@ from components.feed_publisher import FeedPublisher
 from database.connection import Database
 from database.episode_store import EpisodeStore
 from models.feed import Episode
+
+
+def _fake_create_task(coro: Coroutine[Any, Any, Any]) -> MagicMock:
+    """Stand-in for asyncio.create_task that closes the coroutine it is given.
+
+    Faking the task must not leave a never-awaited coroutine (a RuntimeWarning at GC).
+    """
+    coro.close()
+    return MagicMock()
+
 
 
 def _make_feed(title: str) -> MagicMock:
@@ -141,7 +153,7 @@ class TestStartRun:
         async with TestClient(TestServer(app)) as client:
             with (
                 patch("api.routes.control.Pipeline"),
-                patch("api.routes.control.asyncio.create_task", return_value=MagicMock()) as mock_create_task,
+                patch("api.routes.control.asyncio.create_task", side_effect=_fake_create_task) as mock_create_task,
             ):
                 resp = await client.post("/api/v1/run")
                 assert resp.status == 202
@@ -174,7 +186,7 @@ class TestStartRun:
         async with TestClient(TestServer(app)) as client:
             with (
                 patch("api.routes.control.Pipeline") as mock_pipeline,
-                patch("api.routes.control.asyncio.create_task", return_value=MagicMock()),
+                patch("api.routes.control.asyncio.create_task", side_effect=_fake_create_task),
             ):
                 resp = await client.post("/api/v1/run")
                 assert resp.status == 202
@@ -252,7 +264,7 @@ class TestFeedRun:
         async with TestClient(TestServer(app)) as client:
             with (
                 patch("api.routes.control.Pipeline"),
-                patch("api.routes.control.asyncio.create_task", return_value=MagicMock()),
+                patch("api.routes.control.asyncio.create_task", side_effect=_fake_create_task),
             ):
                 resp = await client.post("/api/v1/feeds/my-show/run")
                 assert resp.status == 202
@@ -290,7 +302,7 @@ class TestFeedRun:
         async with TestClient(TestServer(app)) as client:
             with (
                 patch("api.routes.control.Pipeline") as mock_pipeline,
-                patch("api.routes.control.asyncio.create_task", return_value=MagicMock()),
+                patch("api.routes.control.asyncio.create_task", side_effect=_fake_create_task),
             ):
                 resp = await client.post("/api/v1/feeds/new-show/run")
                 assert resp.status == 202
@@ -664,7 +676,7 @@ class TestStartRunRace:
             with (
                 patch("api.routes.control.load_config", side_effect=slow_load),
                 patch("api.routes.control.Pipeline") as mock_pipeline,
-                patch("api.routes.control.asyncio.create_task", return_value=MagicMock()),
+                patch("api.routes.control.asyncio.create_task", side_effect=_fake_create_task),
             ):
                 r1, r2 = await asyncio.gather(client.post("/api/v1/run"), client.post("/api/v1/feeds/my-show/run"))
                 assert sorted([r1.status, r2.status]) == [202, 409]
