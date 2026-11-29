@@ -4002,3 +4002,27 @@ async def test_failed_ad_detection_still_records_its_cost() -> None:
         AdDetectionCost(provider="openai", model="gpt-4o-mini", cost=0.004), guid="ep-1"
     )
     mocks[12].return_value.mark_detected.assert_not_called()
+
+
+async def test_matching_redownload_reuses_cached_transcript() -> None:
+    """Transcript cached, detection not, audio gone, re-download is the same audio: one download,
+    no reset, no re-transcription; detection and the cut use the audio Guard 1b probed."""
+    config, ep, parsed = _branch_config(MagicMock())
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(
+            *mocks, episodes=[ep], parsed=parsed,
+            transcribed_guids={"ep-1"}, extracted_guids={"ep-1"},
+            ad_segments=[_DEFAULT_AD_SEGMENT], stored_metadata=[_meta(60.4)],
+        )
+        mocks[16].return_value.parse = MagicMock(return_value=[_DEFAULT_CUT_RANGE])
+        output_file = MagicMock()
+        output_file.stat.return_value.st_size = 1
+        mocks[17].return_value.edit = AsyncMock(return_value=output_file)
+        await Pipeline(config).run()
+
+    mocks[8].return_value.download.assert_awaited_once()
+    mocks[4].return_value.reset_episode.assert_not_called()
+    mocks[11].return_value.transcribe.assert_not_called()
+    mocks[15].return_value.detect.assert_awaited_once()
+    assert mocks[17].return_value.edit.await_args.kwargs["total_duration_s"] == 60.0
