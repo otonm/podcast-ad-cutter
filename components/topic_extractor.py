@@ -141,7 +141,11 @@ class TopicExtractor:
         description: str | None,
         limit: int,
     ) -> str:
-        """Trim the transcript so the full prompt fits within ``limit`` tokens."""
+        """Trim the transcript so the full prompt fits within ``limit`` tokens.
+
+        Keeps the start and the end (half each): hosts and topic are introduced at the
+        start, the sign-off and credits come at the end.
+        """
         budget = limit - _COMPLETION_RESERVE_TOKENS
         messages = self._build_messages(
             transcript,
@@ -155,10 +159,12 @@ class TopicExtractor:
 
         # Estimate how many characters to keep.  Use a ratio to avoid an O(n) loop.
         ratio = budget / token_count
-        trimmed = transcript[: int(len(transcript) * ratio)]
+        keep = int(len(transcript) * ratio)
+        head = keep // 2
+        trimmed = f"{transcript[:head]} … {transcript[len(transcript) - (keep - head):]}"
         logger.warning(
             f"Transcript truncated from ~{token_count} to ~{budget} tokens "
-            f"for model {self._model_id}"
+            f"for model {self._model_id} (kept start and end)"
         )
         return trimmed
 

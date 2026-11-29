@@ -231,6 +231,26 @@ async def test_transcript_truncated_when_over_limit() -> None:
     assert len(transcript_part) < len(long_transcript)
 
 
+async def test_truncation_keeps_start_and_end() -> None:
+    """Hosts and topic are introduced at the start, the sign-off comes at the end: keep both."""
+    transcript = "START " + "word " * 20_000 + "Thanks for listening END"
+    mock_resp = _make_response()
+    with (
+        patch("components.topic_extractor.litellm.token_counter",
+              side_effect=lambda **kw: sum(len(m["content"]) for m in kw["messages"]) // 4),
+        patch("components.topic_extractor.litellm.acompletion", new=AsyncMock(return_value=mock_resp)) as mock_call,
+    ):
+        ex = TopicExtractor(provider="openai", model="gpt-4o-mini", api_key="sk", context_window=4096)
+        await ex.extract("ep-1", "pod", "title", "My Show", transcript)
+
+    user_content = next(m["content"] for m in mock_call.call_args.kwargs["messages"] if m["role"] == "user")
+    sent = user_content.split("Transcript:\n\n", 1)[1]
+    assert sent.startswith("START ")
+    assert sent.endswith("Thanks for listening END")
+    assert " … " in sent
+    assert len(sent) < len(transcript) // 5
+
+
 async def test_transcript_not_truncated_when_within_limit() -> None:
     """When token count is within the context_window limit, the full transcript is sent."""
     mock_resp = _make_response()
