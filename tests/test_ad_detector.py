@@ -1124,3 +1124,52 @@ async def test_low_confidence_overlap_does_not_widen_the_cut() -> None:
     ]
     cuts = AdParser().parse(ad_segments, min_duration_ms=10_000, min_confidence=0.7)
     assert cuts == [CutRange(start_ms=600_000, end_ms=780_000)]
+
+
+async def test_description_html_is_stripped_in_prompt(detector: AdDetector) -> None:
+    system_content = await _system_prompt(
+        detector, description="<p>Sponsored by <b>Acme</b> &amp; Globex.</p>\n\n<p>Links</p>"
+    )
+    assert "Sponsored by Acme & Globex. Links" in system_content
+    assert "<b>" not in system_content
+
+
+async def test_long_description_keeps_start_and_end_within_bound(detector: AdDetector) -> None:
+    """Show notes can be many KB and are sent with every window; sponsor lists often sit at the end."""
+    base = await _system_prompt(detector, description="x")
+    system_content = await _system_prompt(detector, description="START " + "word " * 5000 + "Sponsors: Acme END")
+    assert "START" in system_content
+    assert "Sponsors: Acme END" in system_content
+    assert len(system_content) - len(base) <= 3_100
+
+
+async def test_prompt_too_large_for_context_window_fails_without_any_call() -> None:
+    det = _make_detector(context_window=1000)
+    fake, calls = _scripted()
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector.litellm.token_counter", return_value=5000) as mock_counter,
+        pytest.raises(AdDetectionError) as exc_info,
+    ):
+        await det.detect("ep-1", _minute_segments(25), _TOPIC)
+    assert calls == []
+    assert mock_counter.call_count == 1  # fails before splitting anything
+    assert "context_window" in exc_info.value.message
+
+
+async def test_single_segment_over_budget_is_never_sent() -> None:
+    det = _make_detector(context_window=1000)  # budget 488 tokens
+
+    def tokens(model: str, messages: list[dict[str, str]]) -> int:  # noqa: ARG001
+        sent = _sent_indices(messages)
+        return 100 * len(sent) + (2000 if 3 in sent else 0)
+
+    fake, calls = _scripted()
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector.litellm.token_counter", side_effect=tokens),
+        pytest.raises(AdDetectionError) as exc_info,
+    ):
+        await det.detect("ep-1", _minute_segments(25), _TOPIC)
+    assert all(3 not in c for c in calls)
+    assert "ep-1" in exc_info.value.message

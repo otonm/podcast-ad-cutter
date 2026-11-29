@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +73,23 @@ def _make_windows(
         while segments[first].start_ms < t:
             first += 1
     return windows
+
+
+# Show notes go into the system prompt of every window; cap them so a long, HTML-heavy
+# description cannot crowd small context windows. Start and end are kept because sponsor
+# lists often sit at the end.
+_MAX_DESCRIPTION_CHARS = 3_000
+
+
+def _clean_description(text: str | None) -> str | None:
+    """Show notes as plain text: tags stripped, entities decoded, at most ~_MAX_DESCRIPTION_CHARS."""
+    if not text:
+        return None
+    plain = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split())
+    if len(plain) <= _MAX_DESCRIPTION_CHARS:
+        return plain
+    half = _MAX_DESCRIPTION_CHARS // 2
+    return f"{plain[:half]} … {plain[-half:]}"
 
 
 def _split_window(window: range) -> list[range]:
@@ -288,7 +307,7 @@ class AdDetector:
         topic = topic_extraction.topic if topic_extraction else "unknown"
         return _SYSTEM_PROMPT_TEMPLATE.format(
             show=show, hosts=hosts, topic=topic,
-            title=episode_title or "unknown", description=description or "(none)",
+            title=episode_title or "unknown", description=_clean_description(description) or "(none)",
         )
 
     @staticmethod
@@ -458,6 +477,13 @@ class AdDetector:
             f"topic={'set' if topic_extraction else 'unset'}"
         )
         system_prompt = self._build_system_prompt(topic_extraction, episode_title, description)
+        if segments and not self._fits_context(system_prompt, self._format_window(segments, range(1))):
+            msg = (
+                f"Ad detection prompt for '{guid}' does not fit context_window={self._context_window} "
+                f"even with a single segment"
+            )
+            logger.error(f"Skipping ad detection for '{guid}': {msg}")
+            raise AdDetectionError(msg)
         pending = _make_windows(segments, _WINDOW_MS, _OVERLAP_MS)
         found: list[AdSegmentDetection] = []
         total_cost = 0.0
@@ -465,7 +491,11 @@ class AdDetector:
         while pending:
             window = pending.pop(0)
             user_content = self._format_window(segments, window)
-            if len(window) > 1 and not self._fits_context(system_prompt, user_content):
+            if not self._fits_context(system_prompt, user_content):
+                if len(window) == 1:
+                    msg = f"Segment {window.start} of '{guid}' alone exceeds context_window={self._context_window}"
+                    logger.error(f"Skipping ad detection for '{guid}': {msg}")
+                    raise AdDetectionError(msg)
                 logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeds context_window, splitting")
                 pending[:0] = _split_window(window)
                 windows_total += 1
