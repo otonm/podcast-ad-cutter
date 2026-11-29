@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from components.ad_parser import AdParser, snap_to_silence
+from components.ad_parser import AdParser, cut_share, extend_to_file_edges, snap_to_silence
 from models.ad_detection import AdSegment, CutRange
 
 
@@ -299,3 +299,57 @@ def test_snap_edges_near_the_file_edges_run_to_them(
     cut: CutRange, silences: list[tuple[int, int]], want: CutRange,
 ) -> None:
     assert snap_to_silence([cut], silences, total_ms=3_600_000) == [want]
+
+
+
+# ---------------------------------------------------------------------------
+# Sanity rules: position boost, file-edge extension by speech, cut share
+# ---------------------------------------------------------------------------
+
+_HOUR = 3_600_000
+
+
+@pytest.mark.parametrize(("start", "end", "confidence", "episode_ms", "cut"), [
+    (0, 60_000, 0.65, _HOUR, True),                     # pre-roll: 0.65 + 0.10 >= 0.70
+    (1_800_000, 1_860_000, 0.65, _HOUR, False),         # mid-episode: no boost
+    (3_530_000, 3_590_000, 0.66, _HOUR, True),          # post-roll: 0.66 + 0.05 >= 0.70
+    (3_530_000, 3_590_000, 0.64, _HOUR, False),         # post-roll boost is smaller
+    (0, 60_000, 0.65, None, False),                     # unknown episode length: no boost
+])
+def test_position_boost_applies_only_to_the_threshold(
+    start: int, end: int, confidence: float, episode_ms: int | None, cut: bool,  # noqa: FBT001
+) -> None:
+    seg = _seg(start, end, confidence=confidence)
+    result = AdParser().parse([seg], min_duration_ms=10_000, min_confidence=0.7, episode_ms=episode_ms)
+    assert result == ([CutRange(start_ms=start, end_ms=end)] if cut else [])
+    assert seg.confidence == confidence  # stored confidence unchanged
+
+
+@pytest.mark.parametrize(("cuts", "speech", "want"), [
+    # first cut 3 s in, nobody speaks before it -> starts at 0
+    ([CutRange(3_000, 60_000)], [(70_000, 80_000)], [CutRange(0, 60_000)]),
+    # speech before it -> unchanged
+    ([CutRange(3_000, 60_000)], [(0, 2_000), (70_000, 80_000)], [CutRange(3_000, 60_000)]),
+    # more than 5 s in -> unchanged
+    ([CutRange(6_000, 60_000)], [(70_000, 80_000)], [CutRange(6_000, 60_000)]),
+    # last cut ends 25 s before the end, nobody speaks after it -> runs to the end
+    ([CutRange(3_000_000, 3_575_000)], [(3_560_000, 3_570_000)], [CutRange(3_000_000, _HOUR)]),
+    # speech after it -> unchanged
+    ([CutRange(3_000_000, 3_575_000)], [(3_580_000, 3_590_000)], [CutRange(3_000_000, 3_575_000)]),
+    # 31 s before the end -> unchanged
+    ([CutRange(3_000_000, 3_569_000)], [], [CutRange(3_000_000, 3_569_000)]),
+    # only the first and last cuts are candidates
+    ([CutRange(3_000, 60_000), CutRange(600_000, 700_000), CutRange(3_000_000, 3_575_000)], [(100_000, 110_000)],
+     [CutRange(0, 60_000), CutRange(600_000, 700_000), CutRange(3_000_000, _HOUR)]),
+    ([], [], []),
+])
+def test_extend_to_file_edges(cuts: list[CutRange], speech: list[tuple[int, int]], want: list[CutRange]) -> None:
+    assert extend_to_file_edges(cuts, speech, _HOUR) == want
+
+
+def test_cut_share_counts_overlaps_once() -> None:
+    assert cut_share([CutRange(0, 900_000), CutRange(800_000, 1_200_000)], _HOUR) == pytest.approx(1 / 3)
+
+
+def test_cut_share_of_nothing_is_zero() -> None:
+    assert cut_share([], _HOUR) == 0.0

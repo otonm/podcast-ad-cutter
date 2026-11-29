@@ -14,6 +14,58 @@ logger = logging.getLogger(__name__)
 
 _GAP_THRESHOLD_MS = 10_000
 
+# Calibration knobs. Pre-/post-rolls are the most common ad slots, so a detection there
+# needs a little less confidence to be cut (stored confidence is unchanged).
+_PRE_ROLL_SHARE, _PRE_ROLL_BOOST = 0.05, 0.10
+_POST_ROLL_SHARE, _POST_ROLL_BOOST = 0.95, 0.05
+# A first cut this close to the file start / last cut this close to the end, with nobody
+# speaking in between, runs to the file edge (a music-only remnant of the pre-/post-roll).
+_LEADING_GAP_MS = 5_000
+_TRAILING_GAP_MS = 30_000
+
+
+def _threshold_confidence(seg: AdSegment, episode_ms: int | None) -> float:
+    """Confidence compared with ``min_confidence``: boosted in the pre-/post-roll."""
+    if episode_ms is None:
+        return seg.confidence
+    if seg.start_ms <= _PRE_ROLL_SHARE * episode_ms:
+        return seg.confidence + _PRE_ROLL_BOOST
+    if seg.end_ms >= _POST_ROLL_SHARE * episode_ms:
+        return seg.confidence + _POST_ROLL_BOOST
+    return seg.confidence
+
+
+def extend_to_file_edges(
+    cut_ranges: list[CutRange], speech_ms: list[tuple[int, int]], total_ms: int,
+) -> list[CutRange]:
+    """Run the first cut to 0 and the last to ``total_ms`` when only non-speech separates them.
+
+    The first cut must start within ``_LEADING_GAP_MS`` of the file start with no transcript
+    segment starting before it; the last must end within ``_TRAILING_GAP_MS`` of the end with
+    no transcript segment ending after it.
+    """
+    if not cut_ranges:
+        return []
+    cuts = list(cut_ranges)
+    first = min(range(len(cuts)), key=lambda i: cuts[i].start_ms)
+    if cuts[first].start_ms <= _LEADING_GAP_MS and not any(s < cuts[first].start_ms for s, _ in speech_ms):
+        cuts[first] = CutRange(start_ms=0, end_ms=cuts[first].end_ms)
+    last = max(range(len(cuts)), key=lambda i: cuts[i].end_ms)
+    if total_ms - cuts[last].end_ms <= _TRAILING_GAP_MS and not any(e > cuts[last].end_ms for _, e in speech_ms):
+        cuts[last] = CutRange(start_ms=cuts[last].start_ms, end_ms=total_ms)
+    return cuts
+
+
+def cut_share(cut_ranges: list[CutRange], total_ms: int) -> float:
+    """Share of the episode the cuts remove, counting overlapping cuts once."""
+    removed, reach = 0, 0
+    for cut in sorted(cut_ranges, key=lambda c: c.start_ms):
+        start = max(cut.start_ms, reach)
+        if cut.end_ms > start:
+            removed += cut.end_ms - start
+        reach = max(reach, cut.end_ms)
+    return removed / total_ms if total_ms else 0.0
+
 # Farthest a cut edge moves to reach a pause; Whisper segment edges are off by up to a
 # few seconds, a farther silence is probably a different pause. Calibration knob.
 _MAX_SNAP_MS = 2_000
@@ -71,6 +123,7 @@ class AdParser:
         ad_segments: list[AdSegment],
         min_duration_ms: int,
         min_confidence: float,
+        episode_ms: int | None = None,
     ) -> list[CutRange]:
         """Filter, group, and convert ad segments to cut ranges.
 
@@ -80,6 +133,8 @@ class AdParser:
                 Groups shorter than this are discarded.
             min_confidence: Minimum confidence score.  Segments below this
                 threshold are excluded before grouping.
+            episode_ms: Episode length; when given, segments in the pre-roll (first 5 %)
+                or post-roll (last 5 %) get a small boost for the threshold check only.
 
         Returns:
             List of :class:`~models.ad_detection.CutRange` objects ready for
@@ -90,7 +145,7 @@ class AdParser:
             logger.debug("No ad segments provided, returning empty list")
             return []
 
-        qualifying = [s for s in ad_segments if s.confidence >= min_confidence]
+        qualifying = [s for s in ad_segments if _threshold_confidence(s, episode_ms) >= min_confidence]
         if not qualifying:
             logger.debug("All ad segments below confidence threshold, returning empty list")
             return []

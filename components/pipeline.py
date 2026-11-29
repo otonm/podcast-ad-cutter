@@ -18,7 +18,7 @@ from api.run_state import FeedRunCounts
 
 # ── Component imports ──────────────────────────────────────────────────────────
 from components.ad_detector import AdDetector
-from components.ad_parser import AdParser, snap_to_silence
+from components.ad_parser import AdParser, cut_share, extend_to_file_edges, snap_to_silence
 from components.audio_editor import AudioEditor
 from components.audio_preprocessor import AudioPreprocessor
 from components.audio_prober import AudioProber
@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 # A re-download within this many seconds of the transcribed audio's duration is treated as the
 # same audio; a smaller shift of the cached cut timestamps is inaudible at segment granularity.
 _SAME_AUDIO_TOLERANCE_S = 1.0
+
+# Cuts that would remove more than this share of an episode are not applied: leaving ads in
+# is the safer failure than cutting a large part of the show. Calibration knob.
+_MAX_CUT_SHARE = 0.30
 
 
 def _same_audio(transcribed_s: float | None, probed_s: float) -> bool:
@@ -636,17 +640,23 @@ class Pipeline:
                         f"loading {len(ad_segments)} segment(s) from DB"
                     )
 
+                    total_ms = round(meta.duration * 1000)
                     cut_ranges = (
                         self._ad_parser.parse(
                             ad_segments,
                             min_duration_ms=self._config.app.ad_detection.min_duration,
                             min_confidence=self._config.app.ad_detection.min_confidence,
+                            episode_ms=total_ms,
                         )
                         if ad_segments
                         else []
                     )
 
                     if cut_ranges:
+                        speech = await stores.transcription.get_segments_for_guid(episode.guid)
+                        cut_ranges = extend_to_file_edges(
+                            cut_ranges, [(t.start_ms, t.end_ms) for t in speech], total_ms
+                        )
                         # Move cut edges into nearby pauses; an optimisation, never fatal.
                         try:
                             silences = await self._silence_detector.detect(episode.guid, raw_path, meta.duration)
@@ -656,7 +666,16 @@ class Pipeline:
                                 f"Episode '{episode.guid}': silence detection failed ({reason}); cutting unsnapped"
                             )
                             silences = []
-                        cut_ranges = snap_to_silence(cut_ranges, silences, round(meta.duration * 1000))
+                        cut_ranges = snap_to_silence(cut_ranges, silences, total_ms)
+                        share = cut_share(cut_ranges, total_ms)
+                        if share > _MAX_CUT_SHARE:
+                            logger.warning(
+                                f"Episode '{episode.guid}': ads would remove {share:.0%} of the episode "
+                                f"(limit {_MAX_CUT_SHARE:.0%}); copying the original"
+                            )
+                            cut_ranges = []
+
+                    if cut_ranges:
                         self._emit_stage(episode.guid, "edit", "started", feed_slug)
                         output_path = await self._audio_editor.edit(
                             episode.guid,

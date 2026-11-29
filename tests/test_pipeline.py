@@ -1803,7 +1803,8 @@ async def test_branch_b_transcription_exists_no_output_with_ads() -> None:
     m_ams.return_value.save_all.assert_not_called()
     m_store.return_value.reset_episode.assert_not_called()
     m_prep.return_value.preprocess.assert_not_called()  # no preprocess in Branch B
-    m_ts.return_value.get_segments_for_guid.assert_awaited_once_with("ep-1")
+    # loaded for detection, then again for the speech check of the file-edge rule
+    assert m_ts.return_value.get_segments_for_guid.await_args_list == [call("ep-1"), call("ep-1")]
     m_topic_store.return_value.get_topic_for_guid.assert_awaited_once_with("ep-1")
     m_ad_detector.return_value.detect.assert_awaited_once()
     m_ad_parser.return_value.parse.assert_called_once()
@@ -3931,10 +3932,10 @@ async def _run_fresh_with_cuts(cut_ranges: list[CutRange]) -> list[MagicMock]:
 
 async def test_cut_ranges_are_snapped_to_silence_before_editing(silence_detector: MagicMock) -> None:
     silence_detector.detect = AsyncMock(return_value=[(10_000, 11_000)])
-    mocks = await _run_fresh_with_cuts([CutRange(9_000, 30_000)])
+    mocks = await _run_fresh_with_cuts([CutRange(9_000, 20_000)])
 
     silence_detector.detect.assert_awaited_once_with("ep-1", Path("/cache/ep.mp3"), 60.0)
-    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(10_500, 30_000)]
+    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(10_500, 20_000)]
 
 
 async def test_silence_detection_failure_cuts_unsnapped(
@@ -3942,9 +3943,9 @@ async def test_silence_detection_failure_cuts_unsnapped(
 ) -> None:
     silence_detector.detect = AsyncMock(side_effect=FfmpegError("boom", stderr=""))
     with caplog.at_level(logging.WARNING, logger="components.pipeline"):
-        mocks = await _run_fresh_with_cuts([CutRange(9_000, 30_000)])
+        mocks = await _run_fresh_with_cuts([CutRange(9_000, 20_000)])
 
-    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(9_000, 30_000)]
+    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(9_000, 20_000)]
     assert any("silence detection failed" in r.message for r in caplog.records)
 
 
@@ -3963,7 +3964,7 @@ async def test_silence_detection_failure_warning_names_ffmpeg_reason(
         stderr="Input #0, mp3\n[mp3 @ 0x1] Invalid data found when processing input\n",
     ))
     with caplog.at_level(logging.WARNING, logger="components.pipeline"):
-        await _run_fresh_with_cuts([CutRange(9_000, 30_000)])
+        await _run_fresh_with_cuts([CutRange(9_000, 20_000)])
 
     warning = next(r.message for r in caplog.records if "silence detection failed" in r.message)
     assert "Invalid data found when processing input" in warning
@@ -4144,3 +4145,62 @@ def test_pipeline_passes_stop_event_to_ad_detector() -> None:
     with patch("components.pipeline.AdDetector") as m_detector:
         Pipeline(config, stop_event=stop)
     assert m_detector.call_args.kwargs["stop_event"] is stop
+
+
+# ---------------------------------------------------------------------------
+# Guard 2 sanity rules
+# ---------------------------------------------------------------------------
+
+
+async def _run_guard2_rules(
+    silence_detector: MagicMock, *, duration_s: float, cut_ranges: list[CutRange],
+    speech: list[TranscriptionSegment], silences: list[tuple[int, int]],
+) -> list[MagicMock]:
+    config, ep, parsed = _branch_config(MagicMock())
+    silence_detector.detect = AsyncMock(return_value=silences)
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(*mocks, episodes=[ep], parsed=parsed, transcribed_guids=set(),
+                           ad_segments=[_DEFAULT_AD_SEGMENT])
+        mocks[9].return_value.probe = AsyncMock(return_value=_meta(duration_s))
+        mocks[5].return_value.get_segments_for_guid = AsyncMock(return_value=speech)
+        mocks[16].return_value.parse = MagicMock(return_value=cut_ranges)
+        output_file = MagicMock()
+        output_file.stat.return_value.st_size = 1
+        mocks[17].return_value.edit = AsyncMock(return_value=output_file)
+        await Pipeline(config).run()
+    return mocks
+
+
+def _speech(start_ms: int, end_ms: int) -> TranscriptionSegment:
+    return TranscriptionSegment(guid="ep-1", start_ms=start_ms, end_ms=end_ms, text="talk")
+
+
+async def test_guard2_applies_boost_extension_and_snap_in_order(silence_detector: MagicMock) -> None:
+    """Guard 2 applies its rules in order.
+
+    parse (with the episode length for the boost) -> run to the file start (no speech before
+    3 s) -> snap the end into the pause at 60.5-61.5 s.
+    """
+    mocks = await _run_guard2_rules(
+        silence_detector, duration_s=3600.0, cut_ranges=[CutRange(3_000, 60_000)],
+        speech=[_speech(70_000, 80_000)], silences=[(60_500, 61_500)],
+    )
+
+    assert mocks[16].return_value.parse.call_args.kwargs["episode_ms"] == 3_600_000
+    assert mocks[17].return_value.edit.await_args.args[2] == [CutRange(0, 61_000)]
+
+
+async def test_cut_share_guard_logs_share_and_copies_original(
+    silence_detector: MagicMock, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cuts would remove 24 of 60 s (40 %): cut nothing, keep the original, say why."""
+    with caplog.at_level(logging.WARNING, logger="components.pipeline"):
+        mocks = await _run_guard2_rules(
+            silence_detector, duration_s=60.0, cut_ranges=[CutRange(10_000, 34_000)],
+            speech=[_speech(0, 9_000), _speech(40_000, 45_000)], silences=[],
+        )
+
+    mocks[17].return_value.edit.assert_not_called()
+    mocks[18].return_value.copy.assert_awaited_once()
+    assert any("40%" in r.message and "limit 30%" in r.message for r in caplog.records)
