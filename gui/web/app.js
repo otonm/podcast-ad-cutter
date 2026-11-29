@@ -1,5 +1,6 @@
 import {
-  activeSegment, fmtDate, fmtTime, listRoute, mergePatch, overlapsAd, parseHash, parseParamValue, persistentEventSource, timelineBlocks,
+  activeSegment, durationLabel, fmtDate, fmtTime, listRoute, mergePatch, overlapsAd, parseHash, parseParamValue,
+  persistentEventSource, timelineBlocks,
 } from "./lib.js";
 
 const EVENT_TYPES = [
@@ -407,4 +408,4 @@ document.addEventListener("alpine:initialized", () => {
 });
 
 // Helpers used directly in templates.
-window.fmt = { date: fmtDate, time: fmtTime };
+window.fmt = { date: fmtDate, time: fmtTime, length: durationLabel };

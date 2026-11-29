@@ -96,7 +96,7 @@
                   <h1 x-text="ep.title"></h1>
                   <span class="small muted" x-text="[
                     fmt.date(ep.pubdate),
-                    duration ? (ads.length ? `${fmt.time(duration)} → ≈${fmt.time(duration - adTotal)}` : fmt.time(duration)) : '',
+                    fmt.length(duration, adTotal, ep.pipeline_state, ep.duration),
                     ep.pipeline_state,
                   ].filter(Boolean).join(' · ')"></span>
                 </div>

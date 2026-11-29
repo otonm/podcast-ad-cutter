@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  activeSegment, fmtDate, fmtTime, listRoute, mergePatch, overlapsAd, parseHash, parseParamValue, persistentEventSource, timelineBlocks,
+  activeSegment, durationLabel, fmtDate, fmtTime, listRoute, mergePatch, overlapsAd, parseHash, parseItunesDuration,
+  parseParamValue, persistentEventSource, timelineBlocks,
 } from "../web/lib.js";
 
 test("fmtTime formats ms as m:ss and h:mm:ss", () => {
@@ -92,4 +93,39 @@ test("persistentEventSource re-creates the stream only after the browser gives u
   assert.equal(opened.length, 2);
   opened[1].onopen();
   assert.deepEqual(states, ["down", "down", "up"]);
+});
+
+test("parseItunesDuration reads seconds, m:ss and h:mm:ss into ms", () => {
+  assert.equal(parseItunesDuration("3245"), 3_245_000);
+  assert.equal(parseItunesDuration("54:05"), 3_245_000);
+  assert.equal(parseItunesDuration("1:00:00"), 3_600_000);
+  assert.equal(parseItunesDuration(" 90 "), 90_000);
+});
+
+test("parseItunesDuration rejects missing or malformed values", () => {
+  for (const bad of [null, undefined, "", "abc", "1:xx", "1:2:3:4", "-5"]) {
+    assert.equal(parseItunesDuration(bad), null, String(bad));
+  }
+});
+
+test("durationLabel shows the real cut length once the episode is complete", () => {
+  assert.equal(durationLabel(3_600_000, 300_000, "complete", "3245"), "1:00:00 → 54:05");
+});
+
+test("durationLabel shows one length for a complete episode copied without cuts", () => {
+  assert.equal(durationLabel(3_600_000, 0, "complete", "3600"), "1:00:00");
+  assert.equal(durationLabel(3_600_000, 20_000, "complete", "3600"), "1:00:00");  // sub-threshold ads only
+});
+
+test("durationLabel estimates the cut length before the episode is complete", () => {
+  assert.equal(durationLabel(3_600_000, 300_000, "processed", "01:00:00"), "1:00:00 → ≈55:00");
+  assert.equal(durationLabel(3_600_000, 0, "transcribed", "01:00:00"), "1:00:00");
+});
+
+test("durationLabel falls back to the estimate when the stored duration is unusable", () => {
+  assert.equal(durationLabel(3_600_000, 300_000, "complete", null), "1:00:00 → ≈55:00");
+});
+
+test("durationLabel is empty without a known original length", () => {
+  assert.equal(durationLabel(0, 0, "complete", "3245"), "");
 });

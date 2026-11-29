@@ -11,6 +11,26 @@ export function fmtTime(ms) {
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
+/** itunes:duration ("3245", "54:05" or "1:00:00") → milliseconds, or null when unusable. */
+export function parseItunesDuration(text) {
+  const parts = String(text ?? "").trim().split(":");
+  if (parts.length > 3 || parts.some((p) => !/^\d+(\.\d+)?$/.test(p))) return null;
+  return Math.round(parts.reduce((total, p) => total * 60 + Number(p), 0) * 1000);
+}
+
+/**
+ * Episode length label: the original length, then the cut length — the real one (from the
+ * stored itunes:duration) once the episode is complete, an "≈" estimate from the ads before.
+ */
+export function durationLabel(originalMs, adTotalMs, state, itunesDuration) {
+  if (!originalMs) return "";
+  const cutMs = state === "complete" ? parseItunesDuration(itunesDuration) : null;
+  if (cutMs !== null) {
+    return Math.abs(cutMs - originalMs) < 1000 ? fmtTime(originalMs) : `${fmtTime(originalMs)} → ${fmtTime(cutMs)}`;
+  }
+  return adTotalMs ? `${fmtTime(originalMs)} → ≈${fmtTime(originalMs - adTotalMs)}` : fmtTime(originalMs);
+}
+
 /** ISO date → "DD.MM.YYYY" (local time, like the output file names), or "DD.MM." when short. */
 export function fmtDate(iso, short = false) {
   if (!iso) return "";
