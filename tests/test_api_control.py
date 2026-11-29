@@ -754,3 +754,42 @@ class TestReprocessFeed:
         feed = (output_dir / "my-show.rss").read_text(encoding="utf-8")
         assert 'url="https://src.example/ep.mp3"' in feed
         assert "out.mp3" not in feed
+
+
+async def _publish_feed_with_g1(output_dir: Path) -> Path:
+    publisher = FeedPublisher(output_dir)
+    await publisher.publish(PublisherInput(
+        base_url="http://localhost", title="My Show",
+        episodes=[Episode(guid="g1", url="https://src.example/ep.mp3", title="Ep", pub_date=_PUB),
+                  Episode(guid="g2", url="https://src.example/ep2.mp3", title="Ep 2", pub_date=_PUB)],
+        pub_date=_PUB, last_build_date=_PUB,
+    ))
+    await publisher.update_episode_url("My Show", "g1", "http://localhost/my-show/out.mp3", length=10)
+    return output_dir / "my-show.rss"
+
+
+class TestSkipDeleteFeed:
+    """Skip and delete drop the episode's item from the published feed at once.
+
+    Both remove the output file; the feed must not link it until the next run.
+    """
+
+    async def test_skip_drops_item_from_published_feed(self, tmp_path) -> None:
+        await _seed_episode(tmp_path)
+        feed = await _publish_feed_with_g1(tmp_path / "output")
+        _cut_file(tmp_path)
+        async with TestClient(TestServer(_real_db_app(tmp_path))) as client:
+            assert (await client.post("/api/v1/episodes/g1/skip")).status == 200
+        text = feed.read_text(encoding="utf-8")
+        assert "adfree-g1" not in text
+        assert "adfree-g2" in text
+
+    async def test_delete_drops_item_from_published_feed(self, tmp_path) -> None:
+        await _seed_episode(tmp_path)
+        feed = await _publish_feed_with_g1(tmp_path / "output")
+        _cut_file(tmp_path)
+        async with TestClient(TestServer(_real_db_app(tmp_path))) as client:
+            assert (await client.delete("/api/v1/episodes/g1")).status == 200
+        text = feed.read_text(encoding="utf-8")
+        assert "adfree-g1" not in text
+        assert "adfree-g2" in text

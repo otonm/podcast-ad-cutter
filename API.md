@@ -210,7 +210,7 @@ Starts a pipeline run for a single feed identified by slug.
 
 #### `POST /api/v1/episodes/{guid}/skip`
 
-Marks an episode as skipped (disabled). A skipped episode is excluded from all future pipeline runs **and from the published RSS feed**, without being deleted. The feed drops it at the next run. Its processed output file is removed (so it no longer takes an `episodes_to_keep` slot); pipeline data is kept, so re-enabling only re-encodes.
+Marks an episode as skipped (disabled). A skipped episode is excluded from all future pipeline runs **and from the published RSS feed**, without being deleted. Its item is removed from the published feed immediately. Its processed output file is removed (so it no longer takes an `episodes_to_keep` slot); pipeline data is kept, so re-enabling only re-encodes.
 
 **Precondition:** pipeline state must be `idle`.
 
@@ -259,7 +259,7 @@ Clears the skip flag (re-enables the episode). It is processed and published aga
 
 #### `DELETE /api/v1/episodes/{guid}`
 
-Deletes an episode's processed state: marks it skipped, removes all pipeline data (the `download` reset cascade: audio metadata, transcription, topic, ads) and deletes its output audio file. The episode row is kept so the next feed sync cannot re-add it. The RSS drops the item at the next run; until then its enclosure returns 404.
+Deletes an episode's processed state: marks it skipped, removes all pipeline data (the `download` reset cascade: audio metadata, transcription, topic, ads) and deletes its output audio file. The episode row is kept so the next feed sync cannot re-add it. Its item is removed from the published feed immediately, so the feed never links the deleted file.
 
 **Precondition:** pipeline state must be `idle`.
 

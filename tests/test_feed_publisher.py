@@ -1249,3 +1249,31 @@ async def test_point_episode_at_source_returns_none_when_no_feed_has_it(
     publisher = FeedPublisher(tmp_path)
     await publisher.publish(feed_input)
     assert await publisher.point_episode_at_source("guid-unknown", "https://origin.com/x.mp3") is None
+
+
+async def test_remove_episode_drops_the_item_from_the_feed_listing_it(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    other = replace(feed_input, title="Other Show", episodes=[replace(feed_input.episodes[1], guid="other-1")])
+    await publisher.publish(other)
+    other_before = (tmp_path / "other-show.rss").read_text(encoding="utf-8")
+
+    path = await publisher.remove_episode("guid-1")
+
+    assert path == tmp_path / "my-podcast.rss"
+    channel = ET.parse(str(path)).getroot().find("channel")
+    assert channel is not None
+    assert [i.findtext("guid") for i in channel.findall("item")] == ["adfree-guid-2"]
+    assert (tmp_path / "other-show.rss").read_text(encoding="utf-8") == other_before
+
+
+async def test_remove_episode_returns_none_when_no_feed_has_it(
+    tmp_path: Path, feed_input: PublisherInput
+) -> None:
+    publisher = FeedPublisher(tmp_path)
+    await publisher.publish(feed_input)
+    before = (tmp_path / "my-podcast.rss").read_text(encoding="utf-8")
+    assert await publisher.remove_episode("guid-unknown") is None
+    assert (tmp_path / "my-podcast.rss").read_text(encoding="utf-8") == before

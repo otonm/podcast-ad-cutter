@@ -226,6 +226,7 @@ def create_control_router(  # noqa: C901, PLR0915
                 text=f'{{"error": "episode not found: {guid}"}}',
                 content_type="application/json",
             )
+        await FeedPublisher(output_dir).remove_episode(guid)  # skipped episodes are not published
         return web.json_response({"status": "skipped", "guid": guid})
 
     @routes.delete("/api/v1/episodes/{guid}/skip")
@@ -265,8 +266,7 @@ def create_control_router(  # noqa: C901, PLR0915
             await store.skip_episode(guid)
             await store.reset_episode(guid)
         removed = _remove_output_files(output_dir, location)
-        # ponytail: RSS still lists the item until the next run regenerates it;
-        # add FeedPublisher.remove_episode if the gap matters
+        await FeedPublisher(output_dir).remove_episode(guid)  # never link the deleted file
         logger.info(f"Episode {guid!r}: deleted, removed files {removed}")
         return web.json_response({"status": "deleted", "guid": guid, "files_removed": removed})
 

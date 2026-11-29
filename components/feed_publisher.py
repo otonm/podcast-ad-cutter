@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from slugify import slugify
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     from models.feed import Episode, PublisherInput
@@ -198,13 +199,52 @@ class FeedPublisher:
                 return feed_path
         return None
 
+    async def remove_episode(self, guid: str) -> Path | None:
+        """Drop an episode's item from whichever published feed lists it.
+
+        Used when an episode is skipped or deleted (its output file is removed), so the
+        feed does not link the deleted file until the next run republishes it.
+
+        Returns:
+            The rewritten feed path, or ``None`` when no published feed lists the episode.
+
+        """
+        for feed_path in sorted(self._output_dir.glob("*.rss")):
+            if await self._rewrite_item(feed_path, guid, lambda channel, item: channel.remove(item)):
+                logger.info(f"Episode '{guid}': removed from {feed_path}")
+                return feed_path
+        return None
+
     async def _patch_item(
         self, feed_path: Path, guid: str, url: str, length: int, duration: str | None
     ) -> bool:
-        """Set one item's enclosure (and duration) in place; atomic temp-file write.
+        """Set one item's enclosure (and duration) in place; see :meth:`_rewrite_item`."""
+        def change(_channel: ET.Element, item: ET.Element) -> None:
+            enclosure = item.find("enclosure")
+            if enclosure is None:
+                logger.debug(f"No existing <enclosure> for guid={guid!r}; creating one")
+                enclosure = ET.SubElement(item, "enclosure")
+            enclosure.set("url", url)
+            enclosure.set("type", self._mime_type(url))
+            enclosure.set("length", str(length))
+            if duration is not None:
+                duration_el = item.find(f"{{{_ITUNES}}}duration")
+                if duration_el is None:
+                    duration_el = ET.SubElement(item, f"{{{_ITUNES}}}duration")
+                duration_el.text = duration
+
+        if not await self._rewrite_item(feed_path, guid, change):
+            return False
+        logger.info(f"Episode '{guid}': enclosure URL updated to {url!r} in {feed_path}")
+        return True
+
+    async def _rewrite_item(
+        self, feed_path: Path, guid: str, change: Callable[[ET.Element, ET.Element], None]
+    ) -> bool:
+        """Apply ``change(channel, item)`` to the item with ``guid`` and rewrite the feed atomically.
 
         Returns:
-            False when the feed has no ``<channel>`` or no item with ``guid``.
+            False when the feed has no ``<channel>`` or no item with ``guid`` (file untouched).
 
         Raises:
             FileNotFoundError: If the feed file does not exist.
@@ -215,29 +255,16 @@ class FeedPublisher:
         channel = root.find("channel")
         if channel is None:
             return False
-
-        for item in channel.findall("item"):
-            if item.findtext("guid") == _GUID_PREFIX + guid:
-                enclosure = item.find("enclosure")
-                if enclosure is None:
-                    logger.debug(f"No existing <enclosure> for guid={guid!r}; creating one")
-                    enclosure = ET.SubElement(item, "enclosure")
-                enclosure.set("url", url)
-                enclosure.set("type", self._mime_type(url))
-                enclosure.set("length", str(length))
-                if duration is not None:
-                    duration_el = item.find(f"{{{_ITUNES}}}duration")
-                    if duration_el is None:
-                        duration_el = ET.SubElement(item, f"{{{_ITUNES}}}duration")
-                    duration_el.text = duration
-                ET.indent(root, space="  ")
-                updated_xml = ET.tostring(root, encoding="unicode", xml_declaration=True)
-                tmp_path = feed_path.with_suffix(".rss.tmp")
-                await asyncio.to_thread(tmp_path.write_text, updated_xml, encoding="utf-8")
-                await asyncio.to_thread(tmp_path.replace, feed_path)
-                logger.info(f"Episode '{guid}': enclosure URL updated to {url!r} in {feed_path}")
-                return True
-        return False
+        item = next((i for i in channel.findall("item") if i.findtext("guid") == _GUID_PREFIX + guid), None)
+        if item is None:
+            return False
+        change(channel, item)
+        ET.indent(root, space="  ")
+        updated_xml = ET.tostring(root, encoding="unicode", xml_declaration=True)
+        tmp_path = feed_path.with_suffix(".rss.tmp")
+        await asyncio.to_thread(tmp_path.write_text, updated_xml, encoding="utf-8")
+        await asyncio.to_thread(tmp_path.replace, feed_path)
+        return True
 
     # ------------------------------------------------------------------
     # Private XML builders
