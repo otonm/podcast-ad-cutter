@@ -249,3 +249,11 @@ async def test_run_emits_final_1_on_success() -> None:
         await Ffmpeg().run(["-i", "in.mp3", "out.m4a"], on_progress=cb, duration=1.0)
 
     assert calls[-1] == 1.0
+
+
+async def test_run_returns_stderr_on_success() -> None:
+    """Filters such as silencedetect report through stderr, so success returns it."""
+    proc = _make_proc(returncode=0, stderr_output=b"line one\nline two\n")
+    with patch("utils.ffmpeg.asyncio.create_subprocess_exec", new=_make_async_create(proc)):
+        result = await Ffmpeg().run(["-i", "in.mp3", "-f", "null", "-"], on_progress=AsyncMock(), duration=10.0)
+    assert result == "line one\nline two\n"

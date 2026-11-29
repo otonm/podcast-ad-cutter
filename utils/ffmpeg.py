@@ -29,8 +29,8 @@ class Ffmpeg:
         args: list[str],
         on_progress: ProgressCallback,
         duration: float,
-    ) -> None:
-        """Run ``ffmpeg`` with the given arguments.
+    ) -> str:
+        """Run ``ffmpeg`` with the given arguments and return its stderr.
 
         Args:
             args: ffmpeg arguments, not including the ``ffmpeg`` binary itself.
@@ -39,6 +39,9 @@ class Ffmpeg:
                 ``1.0`` signals completion.
             duration: Total duration in seconds used to compute fractional
                 progress from ``out_time_ms`` output.
+
+        Returns:
+            The captured stderr, where filters such as ``silencedetect`` report.
 
         Raises:
             FfmpegError: If ffmpeg exits with a non-zero return code.  The
@@ -75,6 +78,7 @@ class Ffmpeg:
                 f"ffmpeg exited with code {proc.returncode}", stderr=stderr_output
             )
         await on_progress(1.0)
+        return stderr_output
 
     async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> str:
         chunks: list[bytes] = []
