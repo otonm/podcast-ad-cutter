@@ -16,7 +16,13 @@ import pytest
 
 from components.ad_detector import AdDetector, _drop_covered_detections, _make_windows
 from components.ad_parser import AdParser
-from models.ad_detection import AdDetectionCost, AdSegment, AdSegmentDetection, CutRange
+from models.ad_detection import (
+    AdDetectionCost,
+    AdDetectionResponseSchema,
+    AdSegment,
+    AdSegmentDetection,
+    CutRange,
+)
 from models.topic import TopicExtraction
 from models.transcription import TranscriptionSegment
 from utils.exceptions import AdDetectionError
@@ -1240,3 +1246,41 @@ async def test_rate_limit_wait_with_unset_stop_event_resends() -> None:
         _, detections, _ = await detector.detect("ep-1", _minute_segments(5), _TOPIC)
     assert len(calls) == 2
     assert [d.indices for d in detections] == [[2, 3]]
+
+
+# ---------------------------------------------------------------------------
+# end_text: the model quotes the ad's last words; a quote not in the transcript costs confidence
+# ---------------------------------------------------------------------------
+
+_SPOKEN = [
+    TranscriptionSegment(guid="ep-1", start_ms=0, end_ms=10_000, text="Hello and welcome."),
+    TranscriptionSegment(guid="ep-1", start_ms=10_000, end_ms=20_000, text="This episode is sponsored by Acme."),
+    TranscriptionSegment(guid="ep-1", start_ms=20_000, end_ms=30_000, text="Visit acme.com today!"),
+    TranscriptionSegment(guid="ep-1", start_ms=30_000, end_ms=40_000, text="Now back to the show."),
+]
+
+
+def _ad_with_end_text(confidence: float, **end_text: str) -> str:
+    return json.dumps({"ads": [{"indices": [1, 2], "confidence": confidence, "sponsor": "Acme",
+                                "ad_topic": "", **end_text}]})
+
+
+@pytest.mark.parametrize(("end_text", "confidence", "want"), [
+    ({"end_text": "visit acme.com today"}, 0.9, 0.9),         # found (case and punctuation ignored)
+    ({"end_text": "use code PODCAST now"}, 0.9, 0.8),         # not in the ad's segments
+    ({"end_text": "now back to the show"}, 0.9, 0.8),         # in the transcript, but after the ad
+    ({"end_text": "use code PODCAST now"}, 0.05, 0.0),        # never below zero
+    ({"end_text": ""}, 0.9, 0.9),                             # empty: ignored
+    ({"end_text": "ok"}, 0.9, 0.9),                           # too short to check: ignored
+    ({}, 0.9, 0.9),                                           # key omitted: ignored, not a parse failure
+])
+async def test_end_text_check(end_text: dict[str, str], confidence: float, want: float) -> None:
+    (_, detections, _), calls = await _detect(_SPOKEN, {0: [_ad_with_end_text(confidence, **end_text)]})
+    assert len(calls) == 1  # no parse retry
+    assert [(d.indices, d.confidence) for d in detections] == [([1, 2], pytest.approx(want))]
+
+
+def test_schema_requires_end_text() -> None:
+    schema = AdDetectionResponseSchema.model_json_schema()
+    item = next(iter(schema["$defs"].values()))
+    assert "end_text" in item["required"]

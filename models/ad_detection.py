@@ -14,6 +14,7 @@ class AdSegmentDetectionSchema(BaseModel):
     confidence: float
     sponsor: str
     ad_topic: str
+    end_text: str
 
 
 class AdDetectionResponseSchema(BaseModel):
@@ -30,6 +31,7 @@ class AdSegmentDetection:
     confidence: float
     sponsor: str
     ad_topic: str
+    end_text: str = ""  # the ad's last words as quoted by the model; checked against the transcript
 
 
 @dataclass

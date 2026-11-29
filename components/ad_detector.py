@@ -92,6 +92,38 @@ def _clean_description(text: str | None) -> str | None:
     return f"{plain[:half]} … {plain[-half:]}"
 
 
+# Confidence lost when the model's quoted end of an ad is not in that ad's transcript —
+# a sign of a made-up boundary. Calibration knob.
+_END_TEXT_PENALTY = 0.10
+_MIN_END_TEXT_CHARS = 6  # shorter quotes match by chance
+
+
+def _normalize_text(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", "", text.lower()).split())
+
+
+def _check_end_text(
+    guid: str, detection: AdSegmentDetection, segments: list[TranscriptionSegment]
+) -> AdSegmentDetection:
+    """Lower the confidence of a detection whose ``end_text`` is not in its own segments.
+
+    Case and punctuation are ignored; an empty or very short quote is not checked.
+    """
+    quote = _normalize_text(detection.end_text)
+    if len(quote) < _MIN_END_TEXT_CHARS:
+        return detection
+    first, last = detection.indices[0], detection.indices[-1]
+    span = _normalize_text(" ".join(segments[i].text for i in range(first, last + 1)))
+    if quote in span:
+        return detection
+    confidence = round(max(0.0, detection.confidence - _END_TEXT_PENALTY), 4)
+    logger.info(
+        f"Ad detection '{guid}': end_text {detection.end_text!r} not in segments {first}-{last}; "
+        f"confidence {detection.confidence:.2f} -> {confidence:.2f}"
+    )
+    return replace(detection, confidence=confidence)
+
+
 def _split_window(window: range) -> list[range]:
     """Halve a window by index.
 
@@ -164,6 +196,26 @@ Typical characteristics:
 A self-promotion by the host for their own show or content is usually not considered an ad for this purpose,
 and should be included in the results with a low confidence score.
 
+## Ad boundaries
+
+- Start: include the transition into the ad ("Let's take a quick break", "A word from our sponsor").
+- End: the ad ends where show content resumes, not where the pitch ends. Hosts often repeat the URL or
+  promo code at the end: the ad ends after its last repetition. "Anyway", "alright" or "so" followed by
+  a return to the episode's topic marks the end.
+
+## Not an ad
+
+- A guest talking about their own book, work or project as part of the interview.
+- Brands or products mentioned in passing as part of the episode's topic.
+- Pauses, silence, music or a change of topic without promotional words.
+
+## Platform inserts and promos for other shows
+
+These ARE ads, even without promo codes or URLs:
+- Pre-/post-rolls inserted by the hosting platform ("Hosted on Acast", "Spotify for Podcasters", iHeart).
+- Produced promos for other shows: a different voice promoting a different show, usually inserted by
+  the network or platform. A host chatting about their own other show is self-promotion (low confidence).
+
 ## Detection workflow
 
 1. Review the given transcript segments in order. Always consider neighboring segments as part of the
@@ -209,13 +261,15 @@ Each object must have exactly these keys:
 - "confidence": float 0.0-1.0
 - "sponsor": advertiser name (empty string if unknown)
 - "ad_topic": brief description of the ad (empty string if unknown)
+- "end_text": the last 3-5 words of the ad, copied exactly from the transcript
 
 If no segments are ads, reply with {{"ads": []}}.
 
 ## Final notes
 
-Prefer to over-identify rather than under-identify ads, but try to avoid false positives as much as possible.
-Use the confidence score to indicate your certainty.
+Only flag a span when you can point to promotional words in it: a sponsor or product name with a pitch,
+a URL, a promo code or a call to action. When you are unsure, still report it, with a low confidence:
+the confidence score decides what is cut.
 
 ## Show title: {show}
 
@@ -238,11 +292,12 @@ _RETRY_PROMPT: str = """
 Your previous response was not valid JSON or was missing the required structure.
 
 Reply with a JSON object with a single key "ads" whose value is an array.
-Each element must have exactly these four keys:
+Each element must have exactly these five keys:
 - "indices" (list of integers — all consecutive segment indices for this ad block)
 - "confidence" (float 0.0-1.0)
 - "sponsor" (string)
 - "ad_topic" (string)
+- "end_text" (string — the last 3-5 words of the ad, copied exactly from the transcript)
 
 If there are no ads, reply with {"ads": []}. No other text."""
 
@@ -449,6 +504,7 @@ class AdDetector:
                 confidence=item["confidence"],
                 sponsor=item["sponsor"],
                 ad_topic=item["ad_topic"],
+                end_text=str(item.get("end_text") or ""),
             ))
         return detections
 
@@ -530,7 +586,7 @@ class AdDetector:
                 windows_total += 1
                 continue
             clipped = [
-                replace(d, indices=inside)
+                _check_end_text(guid, replace(d, indices=inside), segments)
                 for d in detections
                 # only real ints: 5.0 and True also pass `in range`
                 if (inside := [i for i in d.indices if type(i) is int and i in window])
