@@ -77,7 +77,7 @@ def _split_window(window: range) -> list[range]:
     """Halve a window by index.
 
     Halves of three or more segments share the middle one, so an ad cut by the
-    split is reported on both sides and merged back.
+    split is reported on both sides (AdParser joins the two reports).
     """
     mid = window.start + len(window) // 2
     shared = 1 if len(window) > 2 else 0  # noqa: PLR2004
@@ -92,28 +92,25 @@ def _format_ms(ms: int) -> str:
     return f"{ms // 60_000}:{ms // 1000 % 60:02d}"
 
 
-def _merge_detections(detections: list[AdSegmentDetection]) -> list[AdSegmentDetection]:
-    """Merge detections whose index spans (min..max) overlap, e.g. one ad seen by two windows.
+def _drop_covered_detections(detections: list[AdSegmentDetection]) -> list[AdSegmentDetection]:
+    """Drop detections another detection makes redundant, e.g. a partial view from a neighbouring window.
 
-    Merged indices are the sorted union; confidence, sponsor and topic come from the
-    most confident member.  Spans that only touch stay separate (back-to-back ads).
+    A detection is dropped when another one with equal or higher confidence covers its whole
+    index span (min..max).  Removing it can never change what is cut, whatever
+    ``min_confidence`` is.  Partially overlapping detections are all kept: ``AdParser``
+    applies the threshold to each and only then joins the survivors.  Results are ordered by
+    first index, with sorted, unique indices.
     """
-    groups: list[list[AdSegmentDetection]] = []
-    for d in sorted(detections, key=lambda d: min(d.indices)):
-        if groups and min(d.indices) <= max(i for g in groups[-1] for i in g.indices):
-            groups[-1].append(d)
-        else:
-            groups.append([d])
-    merged = []
-    for group in groups:
-        best = max(group, key=lambda d: d.confidence)
-        merged.append(AdSegmentDetection(
-            indices=sorted({i for d in group for i in d.indices}),
-            confidence=best.confidence,
-            sponsor=best.sponsor,
-            ad_topic=best.ad_topic,
-        ))
-    return merged
+    normalized = [replace(d, indices=sorted(set(d.indices))) for d in detections]
+    kept: list[AdSegmentDetection] = []
+    for d in sorted(normalized, key=lambda d: (d.indices[0] - d.indices[-1], -d.confidence)):
+        covered = any(
+            k.indices[0] <= d.indices[0] and d.indices[-1] <= k.indices[-1] and k.confidence >= d.confidence
+            for k in kept
+        )
+        if not covered:
+            kept.append(d)
+    return sorted(kept, key=lambda d: d.indices[0])
 
 _SYSTEM_PROMPT_TEMPLATE: str = """You are an expert audio editor and detector of advertisements in podcast transcripts.
 Your job is to identify existing advertisement segments in podcast transcripts for later removal or replacement.
@@ -434,7 +431,7 @@ class AdDetector:
 
         The transcript is sent in overlapping time windows (see :func:`_make_windows`),
         one call after another.  Each window's answer is clipped to its own indices and
-        detections covering the same segments are merged.  A window that does not fit
+        a detection fully covered by an equally or more confident one is dropped.  A window that does not fit
         the model's context is split in two, never truncated.  Detection is
         all-or-nothing: if any window fails, nothing is returned.
 
@@ -495,13 +492,13 @@ class AdDetector:
                 f"segments {_describe(window)}: {len(clipped)} ad(s)"
             )
 
-        merged = _merge_detections(found)
-        self._log_detection_summary(guid, segments, merged)
-        if merged:
-            logger.info(f"Detected {len(merged)} ad segment(s) for '{guid}'")
+        kept = _drop_covered_detections(found)
+        self._log_detection_summary(guid, segments, kept)
+        if kept:
+            logger.info(f"Detected {len(kept)} ad segment(s) for '{guid}'")
         else:
             logger.info(f"No ads detected for '{guid}'")
-        return (guid, merged, AdDetectionCost(provider=self._provider, model=self._model, cost=total_cost))
+        return (guid, kept, AdDetectionCost(provider=self._provider, model=self._model, cost=total_cost))
 
     async def _detect_window(
         self, guid: str, system_prompt: str, user_content: str

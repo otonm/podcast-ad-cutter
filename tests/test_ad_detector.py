@@ -12,8 +12,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import litellm
 import pytest
 
-from components.ad_detector import AdDetector, _make_windows, _merge_detections
-from models.ad_detection import AdDetectionCost, AdSegmentDetection
+from components.ad_detector import AdDetector, _drop_covered_detections, _make_windows
+from components.ad_parser import AdParser
+from models.ad_detection import AdDetectionCost, AdSegment, AdSegmentDetection, CutRange
 from models.topic import TopicExtraction
 from models.transcription import TranscriptionSegment
 from utils.exceptions import AdDetectionError
@@ -844,40 +845,46 @@ def _d(indices: list[int], confidence: float, sponsor: str = "") -> AdSegmentDet
     return AdSegmentDetection(indices=indices, confidence=confidence, sponsor=sponsor, ad_topic="")
 
 
-def test_merge_overlapping_detections_unions_indices_and_keeps_best() -> None:
-    out = _merge_detections([_d([3, 4, 5], 0.6, "Acme"), _d([5, 6, 7], 0.9, "Acme Inc")])
-    assert out == [_d([3, 4, 5, 6, 7], 0.9, "Acme Inc")]
+def test_covered_detection_with_lower_or_equal_confidence_is_dropped() -> None:
+    # window A saw only the start of the ad that window B saw whole
+    assert _drop_covered_detections([_d([8, 9], 0.9), _d([8, 9, 10, 11], 0.9)]) == [_d([8, 9, 10, 11], 0.9)]
 
 
-def test_merge_keeps_adjacent_disjoint_blocks_separate() -> None:
-    # back-to-back sponsors must stay two ads
-    assert _merge_detections([_d([3, 4], 0.9, "A"), _d([5, 6], 0.9, "B")]) == [
-        _d([3, 4], 0.9, "A"), _d([5, 6], 0.9, "B")]
+def test_covered_detection_with_higher_confidence_is_kept() -> None:
+    """A low-confidence wide span must not swallow a confident narrow one, nor the reverse.
+
+    AdParser applies min_confidence to each and only then joins what survives.
+    """
+    wide, narrow = _d(list(range(40, 51)), 0.3), _d(list(range(46, 51)), 0.95)
+    assert _drop_covered_detections([wide, narrow]) == [wide, narrow]
 
 
-def test_merge_keeps_repeated_ad_far_apart() -> None:
-    # "never deduplicate repeated ads"
-    assert len(_merge_detections([_d([2, 3], 0.9, "A"), _d([40, 41], 0.9, "A")])) == 2
+def test_partially_overlapping_detections_are_both_kept() -> None:
+    # joined at cut time by AdParser, after its confidence filter
+    assert _drop_covered_detections([_d([3, 4, 5], 0.6, "A"), _d([5, 6, 7], 0.9, "B")]) == [
+        _d([3, 4, 5], 0.6, "A"), _d([5, 6, 7], 0.9, "B")]
 
 
-def test_merge_is_transitive() -> None:
-    assert _merge_detections([_d([1, 2], 0.5), _d([5, 6], 0.7), _d([2, 3, 4, 5], 0.6)]) == [
-        _d([1, 2, 3, 4, 5, 6], 0.7)]
+def test_exact_duplicate_is_kept_once() -> None:
+    assert _drop_covered_detections([_d([2, 3], 0.9, "A"), _d([2, 3], 0.9, "A")]) == [_d([2, 3], 0.9, "A")]
 
 
-def test_merge_uses_index_spans() -> None:
+def test_adjacent_and_repeated_ads_are_kept() -> None:
+    dets = [_d([3, 4], 0.9, "A"), _d([5, 6], 0.9, "B"), _d([40, 41], 0.9, "A")]
+    assert _drop_covered_detections(dets) == dets
+
+
+def test_coverage_uses_index_spans() -> None:
     # [1, 9] covers segments 1..9 in time, so [5] lies inside it
-    assert _merge_detections([_d([1, 9], 0.8), _d([5], 0.6)]) == [_d([1, 5, 9], 0.8)]
+    assert _drop_covered_detections([_d([5], 0.6), _d([1, 9], 0.8)]) == [_d([1, 9], 0.8)]
 
 
-def test_merge_dedupes_and_sorts_indices() -> None:
-    assert _merge_detections([_d([7, 5, 5, 6], 0.8)])[0].indices == [5, 6, 7]
+def test_drop_covered_sorts_and_dedupes_indices() -> None:
+    assert _drop_covered_detections([_d([7, 5, 5, 6], 0.8)])[0].indices == [5, 6, 7]
 
 
-def test_merge_does_not_mutate_inputs() -> None:
-    first, second = _d([1, 2], 0.5), _d([2, 3], 0.9)
-    _merge_detections([first, second])
-    assert (first.indices, second.indices) == ([1, 2], [2, 3])
+def test_drop_covered_orders_by_first_index() -> None:
+    assert [d.indices for d in _drop_covered_detections([_d([20, 21], 0.9), _d([2, 3], 0.9)])] == [[2, 3], [20, 21]]
 
 
 
@@ -1002,7 +1009,7 @@ async def test_context_overflow_splits_window_instead_of_truncating() -> None:
 
 
 async def test_context_overflow_split_still_finds_ad_across_halves() -> None:
-    """An ad cut in two by a split is reported by both halves and merged back."""
+    """An ad cut in two by a split is reported by both halves and cut as one."""
     async def fake(**kwargs: object) -> MagicMock:
         sent = _sent_indices(kwargs["messages"])  # type: ignore[arg-type]
         if len(sent) > 6:
@@ -1012,7 +1019,16 @@ async def test_context_overflow_split_still_finds_ad_across_halves() -> None:
 
     with patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)):
         _, detections, _ = await _make_detector().detect("ep-1", _minute_segments(9), _TOPIC)
-    assert [d.indices for d in detections] == [[3, 4, 5, 6, 7]]
+    assert [d.indices for d in detections] == [[3, 4], [4, 5, 6, 7]]
+    segments = _minute_segments(9)
+    ad_segments = [
+        AdSegment(guid="ep-1", start_ms=segments[d.indices[0]].start_ms, end_ms=segments[d.indices[-1]].end_ms,
+                  confidence=d.confidence, sponsor=d.sponsor, ad_topic=d.ad_topic, indices=d.indices)
+        for d in detections
+    ]
+    # the two halves' reports become one cut over segments 3-7
+    assert AdParser().parse(ad_segments, min_duration_ms=10_000, min_confidence=0.7) == [
+        CutRange(start_ms=180_000, end_ms=480_000)]
 
 
 async def test_context_window_config_pre_splits_windows() -> None:
@@ -1084,3 +1100,27 @@ async def test_rate_limit_that_persists_fails_detection() -> None:
         await _make_detector().detect("ep-1", _minute_segments(5), _TOPIC)
     assert [c.args[0] for c in mock_sleep.await_args_list] == [15, 30, 60]
     assert "ep-1" in exc_info.value.message
+
+
+
+async def test_low_confidence_overlap_does_not_widen_the_cut() -> None:
+    """A low-confidence detection overlapping a confident one must not widen the cut.
+
+    Window 2 rates segments 8-12 at 0.3 (self-promo + sponsor) and 10-12 at 0.95; window 1
+    rates 8-9 at 0.3. With min_confidence 0.7 only segments 10-12 may be cut.
+    """
+    def ad(indices: list[int], confidence: float) -> dict[str, object]:
+        return {"indices": indices, "confidence": confidence, "sponsor": "", "ad_topic": ""}
+
+    segments = _minute_segments(25)
+    (_, kept, _), _ = await _detect(segments, {
+        0: [json.dumps({"ads": [ad([8, 9], 0.3)]})],
+        7: [json.dumps({"ads": [ad(list(range(8, 13)), 0.3), ad([10, 11, 12], 0.95)]})],
+    })
+    ad_segments = [
+        AdSegment(guid="ep-1", start_ms=segments[d.indices[0]].start_ms, end_ms=segments[d.indices[-1]].end_ms,
+                  confidence=d.confidence, sponsor=d.sponsor, ad_topic=d.ad_topic, indices=d.indices)
+        for d in kept
+    ]
+    cuts = AdParser().parse(ad_segments, min_duration_ms=10_000, min_confidence=0.7)
+    assert cuts == [CutRange(start_ms=600_000, end_ms=780_000)]
