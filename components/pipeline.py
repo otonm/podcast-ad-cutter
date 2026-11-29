@@ -897,9 +897,12 @@ class Pipeline:
                 return datetime.min  # noqa: DTZ901
 
         files = [f for f in output_feed_dir.iterdir() if f.is_file()]  # noqa: ASYNC240
-        # Hidden files are partial writes from a crashed encode/copy (the feed's episodes
-        # are processed by now, so none is in flight): remove them, never count them.
-        for partial in [f for f in files if f.name.startswith(".")]:
+        # ".<date>-<slug>.<ext>" files are partial writes from a crashed encode/copy (the feed's
+        # episodes are processed by now, so none is in flight): remove them. Other dotfiles
+        # (e.g. sync markers) belong to someone else: keep them. No dotfile counts as an episode.
+        for partial in [
+            f for f in files if f.name.startswith(".") and _pub_date_from_stem(f.name[1:]) != datetime.min  # noqa: DTZ901
+        ]:
             partial.unlink()
             logger.info(f"[{output_feed_dir.name}] removed partial output file: {partial.name}")
         files = sorted(

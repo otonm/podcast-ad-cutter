@@ -18,6 +18,7 @@ _GAP_THRESHOLD_MS = 10_000
 # needs a little less confidence to be cut (stored confidence is unchanged).
 _PRE_ROLL_SHARE, _PRE_ROLL_BOOST = 0.05, 0.10
 _POST_ROLL_SHARE, _POST_ROLL_BOOST = 0.95, 0.05
+_BOOST_MAX_MS = 120_000  # only ad-length detections are boosted, not long spans that touch a zone
 # A first cut this close to the file start / last cut this close to the end, with nobody
 # speaking in between, runs to the file edge (a music-only remnant of the pre-/post-roll).
 _LEADING_GAP_MS = 5_000
@@ -25,13 +26,17 @@ _TRAILING_GAP_MS = 30_000
 
 
 def _threshold_confidence(seg: AdSegment, episode_ms: int | None) -> float:
-    """Confidence compared with ``min_confidence``: boosted in the pre-/post-roll."""
-    if episode_ms is None:
+    """Confidence compared with ``min_confidence``: boosted for ad-length pre-/post-rolls.
+
+    A detection longer than ``_BOOST_MAX_MS`` is never boosted, so a long low-confidence
+    span (e.g. intro plus self-promotion) cannot ride the boost into a cut.
+    """
+    if episode_ms is None or seg.end_ms - seg.start_ms > _BOOST_MAX_MS:
         return seg.confidence
     if seg.start_ms <= _PRE_ROLL_SHARE * episode_ms:
-        return seg.confidence + _PRE_ROLL_BOOST
+        return round(seg.confidence + _PRE_ROLL_BOOST, 4)
     if seg.end_ms >= _POST_ROLL_SHARE * episode_ms:
-        return seg.confidence + _POST_ROLL_BOOST
+        return round(seg.confidence + _POST_ROLL_BOOST, 4)
     return seg.confidence
 
 

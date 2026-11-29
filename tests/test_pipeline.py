@@ -4204,3 +4204,15 @@ async def test_cut_share_guard_logs_share_and_copies_original(
     mocks[17].return_value.edit.assert_not_called()
     mocks[18].return_value.copy.assert_awaited_once()
     assert any("40%" in r.message and "limit 30%" in r.message for r in caplog.records)
+
+
+async def test_trim_output_dir_keeps_unrelated_dotfiles(tmp_path: Path) -> None:
+    """Only our own partial outputs (.<date>-<slug>.<ext>) are removed, not e.g. sync markers."""
+    feed_dir = tmp_path / "my-feed"
+    feed_dir.mkdir()
+    for name in (".stignore", ".sync", "23.03.2026-episode-a.mp3"):
+        (feed_dir / name).write_bytes(b"x")
+
+    await _make_trim_pipeline(tmp_path)._trim_output_dir(feed_dir, 3)
+
+    assert sorted(p.name for p in feed_dir.iterdir()) == [".stignore", ".sync", "23.03.2026-episode-a.mp3"]

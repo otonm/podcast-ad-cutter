@@ -353,3 +353,25 @@ def test_cut_share_counts_overlaps_once() -> None:
 
 def test_cut_share_of_nothing_is_zero() -> None:
     assert cut_share([], _HOUR) == 0.0
+
+
+@pytest.mark.parametrize(("start", "end", "confidence", "cut"), [
+    (120_000, 720_000, 0.62, False),          # 10 min starting in the pre-roll zone: not an ad slot
+    (3_000_000, 3_590_000, 0.66, False),      # long span ending in the post-roll zone
+    (60_000, 180_000, 0.62, True),            # 120 s pre-roll ad: still boosted
+    (3_470_000, 3_590_000, 0.66, True),       # 120 s post-roll ad: still boosted
+])
+def test_position_boost_only_for_ad_length_detections(start: int, end: int, confidence: float, cut: bool) -> None:  # noqa: FBT001
+    result = AdParser().parse([_seg(start, end, confidence=confidence)], min_duration_ms=10_000,
+                              min_confidence=0.7, episode_ms=_HOUR)
+    assert result == ([CutRange(start_ms=start, end_ms=end)] if cut else [])
+
+
+@pytest.mark.parametrize(("confidence", "start", "end"), [
+    (0.70, 0, 60_000),                 # 0.70 + 0.10 must reach 0.80 exactly
+    (0.75, 3_540_000, 3_590_000),      # 0.75 + 0.05 must reach 0.80 exactly
+])
+def test_position_boost_reaches_an_exact_threshold(confidence: float, start: int, end: int) -> None:
+    result = AdParser().parse([_seg(start, end, confidence=confidence)], min_duration_ms=10_000,
+                              min_confidence=0.8, episode_ms=_HOUR)
+    assert result == [CutRange(start_ms=start, end_ms=end)]
