@@ -4005,8 +4005,11 @@ async def test_failed_ad_detection_still_records_its_cost() -> None:
 
 
 async def test_matching_redownload_reuses_cached_transcript() -> None:
-    """Transcript cached, detection not, audio gone, re-download is the same audio: one download,
-    no reset, no re-transcription; detection and the cut use the audio Guard 1b probed."""
+    """A matching re-download reuses the cached transcript.
+
+    Transcript cached, detection not, audio gone, re-download is the same audio: one download,
+    no reset, no re-transcription; detection and the cut use the audio Guard 1b probed.
+    """
     config, ep, parsed = _branch_config(MagicMock())
     with contextlib.ExitStack() as stack:
         mocks = [stack.enter_context(patch(p)) for p in _PATCHES]

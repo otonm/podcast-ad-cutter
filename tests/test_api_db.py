@@ -847,8 +847,10 @@ def test_is_complete_finds_file_in_rss_title_folder(tmp_path: Path) -> None:
 
 
 async def test_episode_payload_includes_transcribed_audio_duration(tmp_path: Path) -> None:
-    """audio_duration is the probed length (s) of the audio that was transcribed and cut; the
-    GUI compares the output length against it, not against a fresh download of the source."""
+    """Episodes carry audio_duration, the probed length (s) of the transcribed audio.
+
+    The GUI compares the output length against it, not against a fresh download of the source.
+    """
     db_path = tmp_path / "data.db"
     async with Database(db_path) as db:
         await db.conn.executemany(
