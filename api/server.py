@@ -54,9 +54,6 @@ def create_app(
 
     """
     app = web.Application()
-    app["event_bus"] = event_bus
-    app["run_state"] = run_state
-    app["config_path"] = config_path
     app.add_routes(create_health_router(start_time))
     app.add_routes(create_events_router(event_bus))
     app.add_routes(create_control_router(

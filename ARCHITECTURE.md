@@ -242,12 +242,7 @@ The API server is built with `aiohttp`. It is started via `AppRunner` + `TCPSite
 
 ### App Factory
 
-`api/server.py:create_app()` builds the `web.Application`, stores shared objects in `app[]`, and registers all route tables. It takes no global state — safe to call in tests with `TestClient`.
-
-Shared objects stored on the app dict:
-- `app["event_bus"]` — `EventBus` instance
-- `app["run_state"]` — `RunState` instance
-- `app["config_path"]` — `Path` to `config.yaml`
+`api/server.py:create_app()` builds the `web.Application` and registers all route tables, passing each factory the shared objects it needs (`EventBus`, `RunState`, config path, …). It takes no global state — safe to call in tests with `TestClient`.
 
 ### Route Modules
 
@@ -259,7 +254,7 @@ Each route module exposes a factory function (`create_*_router(...)`) that captu
 
 ### Run State
 
-`api/run_state.py:RunState` is the shared mutable state for the active pipeline run. It lives on the aiohttp app dict and is read/written by both the control route handlers and the pipeline task. It tracks:
+`api/run_state.py:RunState` is the shared mutable state for the active pipeline run. It is created by `create_app`'s caller, passed to the control routes, and read/written by both the control route handlers and the pipeline task. It tracks:
 - `state` — `"idle"` | `"running"` | `"stopping"`. A start request claims `"running"` before awaiting the config load and resets to `"idle"` if the load fails, so concurrent starts get 409.
 - `started_at` — UTC timestamp of the current run
 - `active_feed_slug` — slug of the feed being processed (or `None` for full runs)
