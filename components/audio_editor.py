@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Fade-out before and fade-in after every cut, against clicks and level jumps.
+# Calibration knob: tune by ear on real episodes.
+_FADE_S = 0.1
+
 _CODEC_MAP: dict[str, str] = {
     "mp3": "libmp3lame",
     "m4a": "aac",
@@ -169,7 +173,13 @@ class AudioEditor:
         for i, (start_s, end_s) in enumerate(keep_segments):
             label = f"a{i}"
             trim = f"atrim={start_s}:{end_s}" if end_s is not None else f"atrim={start_s}"
-            parts.append(f"[0:a]{trim},asetpts=PTS-STARTPTS[{label}]")
+            chain = f"[0:a]{trim},asetpts=PTS-STARTPTS"
+            fade = _FADE_S if end_s is None else round(min(_FADE_S, (end_s - start_s) / 2), 3)
+            if start_s > 0:  # follows a cut
+                chain += f",afade=t=in:d={fade}"
+            if end_s is not None:  # precedes a cut
+                chain += f",afade=t=out:st={round(end_s - start_s - fade, 3)}:d={fade}"
+            parts.append(f"{chain}[{label}]")
             labels.append(f"[{label}]")
         n = len(keep_segments)
         concat_input = "".join(labels)

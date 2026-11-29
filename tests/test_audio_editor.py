@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import array
+import asyncio
+import math
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -228,3 +232,69 @@ async def test_on_progress_logs_at_complete(editor: AudioEditor) -> None:
     await cb(1.0)
     # Other values are no-ops — just verify they don't raise
     await cb(0.5)
+
+
+
+# ---------------------------------------------------------------------------
+# Fades at cut junctions
+# ---------------------------------------------------------------------------
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+
+
+def test_filter_complex_fades_both_sides_of_a_cut() -> None:
+    fc, out = AudioEditor._build_filter_complex([(0.0, 4.0), (6.0, None)])
+    assert fc == ("[0:a]atrim=0.0:4.0,asetpts=PTS-STARTPTS,afade=t=out:st=3.9:d=0.1[a0];"
+                  "[0:a]atrim=6.0,asetpts=PTS-STARTPTS,afade=t=in:d=0.1[a1];"
+                  "[a0][a1]concat=n=2:v=0:a=1[out]")
+    assert out == "[out]"
+
+
+def test_filter_complex_preroll_cut_fades_in_only() -> None:
+    fc, _ = AudioEditor._build_filter_complex([(5.0, None)])
+    assert fc == ("[0:a]atrim=5.0,asetpts=PTS-STARTPTS,afade=t=in:d=0.1[a0];"
+                  "[a0]concat=n=1:v=0:a=1[out]")
+
+
+def test_filter_complex_postroll_cut_fades_out_only() -> None:
+    fc, _ = AudioEditor._build_filter_complex([(0.0, 50.0)])
+    assert fc == ("[0:a]atrim=0.0:50.0,asetpts=PTS-STARTPTS,afade=t=out:st=49.9:d=0.1[a0];"
+                  "[a0]concat=n=1:v=0:a=1[out]")
+
+
+def test_filter_complex_short_middle_segment_clamps_fades() -> None:
+    fc, _ = AudioEditor._build_filter_complex([(0.0, 4.0), (6.0, 6.15), (8.0, None)])
+    assert ("[0:a]atrim=6.0:6.15,asetpts=PTS-STARTPTS,"
+            "afade=t=in:d=0.075,afade=t=out:st=0.075:d=0.075[a1]") in fc
+
+
+async def _ffmpeg(*args: str) -> bytes:
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-v", "error", *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    assert proc.returncode == 0, err.decode()
+    return out
+
+
+def _rms(samples: array.array, start_s: float, end_s: float, rate: int) -> float:
+    window = samples[int(start_s * rate):int(end_s * rate)]
+    return math.sqrt(sum(x * x for x in window) / len(window))
+
+
+@needs_ffmpeg
+async def test_edit_real_ffmpeg_cut_duration_and_fade(tmp_path: Path) -> None:
+    """ffmpeg accepts the graph, the cut removes exactly 2 s, and the junction is faded."""
+    source = tmp_path / "in.flac"
+    await _ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=10", "-c:a", "flac", str(source))
+    editor = AudioEditor(output_dir=tmp_path / "output", file_type="flac")
+
+    out_path = await editor.edit(GUID, source, [_seg(4000, 6000)], FEED_SLUG, PUB_DATE, TITLE,
+                                 total_duration_s=10.0)
+
+    assert out_path is not None
+    rate = 8000
+    pcm = array.array("h", await _ffmpeg("-i", str(out_path), "-f", "s16le", "-ac", "1", "-ar", str(rate), "-"))
+    assert len(pcm) / rate == pytest.approx(8.0, abs=0.01)
+    assert _rms(pcm, 3.98, 4.02, rate) < 0.3 * _rms(pcm, 1.0, 2.0, rate)
