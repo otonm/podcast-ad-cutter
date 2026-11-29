@@ -602,6 +602,7 @@ Filters combine with AND. Results are ordered by `pubdate DESC` (episodes with n
     "itunes_block": null,
     "length": null,
     "source_url": null,
+    "audio_duration": 3600.5,
     "feed_slug": "my-podcast",
     "pipeline_state": "complete"
   }
@@ -611,6 +612,8 @@ Filters combine with AND. Results are ordered by `pubdate DESC` (episodes with n
 `pipeline_state` is one of: `pending`, `downloaded`, `transcribed`, `processed`, `complete`, `skipped`. See §1.3 for resolution logic.
 
 `feed_slug` is a computed field not stored in the DB (derived from `podcast` title).
+
+`audio_duration` is the probed length in seconds (float) of the audio that was last transcribed — the audio the ads were detected in and cut from — or `null` before the episode was probed. Compare the output length (`duration`) against it, not against a fresh download of `source_url`: dynamically inserted ads make each download differ.
 
 `duration` is the `itunes:duration` string published in the feed. Until an output file exists it is the source feed's value (any iTunes format, e.g. `"01:00:00"`); once the episode is complete it is the output file's length in whole seconds (e.g. `"3245"`), so it reflects removed ads. After a full reprocess (stage `download`) the source value returns with the next run.
 

@@ -28,6 +28,7 @@ SELECT
     e.episode_type, e.itunes_author, e.itunes_subtitle, e.itunes_summary,
     e.content_encoded, e.link, e.author, e.itunes_title,
     e.episode_number, e.season_number, e.itunes_block, e.length, e.source_url,
+    eam.duration AS audio_duration,
     CASE
         WHEN e.skipped = 1 THEN 'skipped'
         WHEN adr.guid IS NOT NULL THEN 'processed'
@@ -50,6 +51,7 @@ _EPISODE_COLUMNS = [
     "episode_type", "itunes_author", "itunes_subtitle", "itunes_summary",
     "content_encoded", "link", "author", "itunes_title",
     "episode_number", "season_number", "itunes_block", "length", "source_url",
+    "audio_duration",
     "pipeline_state_db",
 ]
 

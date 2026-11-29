@@ -844,3 +844,29 @@ def test_is_complete_finds_file_in_rss_title_folder(tmp_path: Path) -> None:
     pub = "2026-03-21T12:00:00+00:00"
     (folder / f"{_pub_date_str(pub)}-{slugify('Ep')}.mp3").write_bytes(b"x")
     assert _is_complete(pub, "Ep", "My Show", tmp_path)
+
+
+async def test_episode_payload_includes_transcribed_audio_duration(tmp_path: Path) -> None:
+    """audio_duration is the probed length (s) of the audio that was transcribed and cut; the
+    GUI compares the output length against it, not against a fresh download of the source."""
+    db_path = tmp_path / "data.db"
+    async with Database(db_path) as db:
+        await db.conn.executemany(
+            "INSERT INTO episodes (podcast, guid, title, pubdate, url) VALUES (?, ?, ?, ?, ?)",
+            [("Show A", "with-meta", "One", "2024-01-15T10:00:00Z", "https://example.com/1"),
+             ("Show A", "no-meta", "Two", "2024-01-14T10:00:00Z", "https://example.com/2")],
+        )
+        await db.conn.execute(
+            "INSERT INTO episode_audio_metadata (guid, duration, codec, channels, bitrate) VALUES (?, ?, ?, ?, ?)",
+            ("with-meta", 3720.5, "mp3", 2, 128),
+        )
+        await db.conn.commit()
+
+    app, _ = _make_app(tmp_path)
+    async with TestClient(TestServer(app)) as client:
+        rows = {r["guid"]: r for r in await (await client.get("/api/v1/db/episodes")).json()}
+        detail = await (await client.get("/api/v1/db/episodes/with-meta")).json()
+
+    assert rows["with-meta"]["audio_duration"] == 3720.5
+    assert rows["no-meta"]["audio_duration"] is None
+    assert detail["audio_duration"] == 3720.5

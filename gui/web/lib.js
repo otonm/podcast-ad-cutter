@@ -21,12 +21,17 @@ export function parseItunesDuration(text) {
 /**
  * Episode length label: the original length, then the cut length — the real one (from the
  * stored itunes:duration) once the episode is complete, an "≈" estimate from the ads before.
+ *
+ * The original is the transcribed audio's probed length (`audioDurationS`) when known: a
+ * fresh download of the source (`fallbackMs`) can differ when ads are inserted dynamically.
+ * A cut that is not at least 1 s shorter is shown as a single length.
  */
-export function durationLabel(originalMs, adTotalMs, state, itunesDuration) {
+export function durationLabel(fallbackMs, adTotalMs, state, itunesDuration, audioDurationS = null) {
+  const originalMs = audioDurationS ? Math.round(audioDurationS * 1000) : fallbackMs;
   if (!originalMs) return "";
   const cutMs = state === "complete" ? parseItunesDuration(itunesDuration) : null;
   if (cutMs !== null) {
-    return Math.abs(cutMs - originalMs) < 1000 ? fmtTime(originalMs) : `${fmtTime(originalMs)} → ${fmtTime(cutMs)}`;
+    return cutMs > originalMs - 1000 ? fmtTime(cutMs) : `${fmtTime(originalMs)} → ${fmtTime(cutMs)}`;
   }
   return adTotalMs ? `${fmtTime(originalMs)} → ≈${fmtTime(originalMs - adTotalMs)}` : fmtTime(originalMs);
 }

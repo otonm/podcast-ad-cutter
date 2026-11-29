@@ -129,3 +129,17 @@ test("durationLabel falls back to the estimate when the stored duration is unusa
 test("durationLabel is empty without a known original length", () => {
   assert.equal(durationLabel(0, 0, "complete", "3245"), "");
 });
+
+test("durationLabel compares the cut with the transcribed audio, not a fresh download", () => {
+  // DAI: the browser's copy of the source is 64:10, the transcribed audio was 62:00, nothing cut
+  assert.equal(durationLabel(3_850_000, 0, "complete", "3720", 3720), "1:02:00");
+  // real cut, regardless of the browser's copy
+  assert.equal(durationLabel(3_850_000, 300_000, "complete", "3245", 3600), "1:00:00 → 54:05");
+  // the estimate uses the transcribed length too
+  assert.equal(durationLabel(3_850_000, 300_000, "processed", "01:00:00", 3600), "1:00:00 → ≈55:00");
+});
+
+test("durationLabel never shows a cut that is not shorter", () => {
+  // metadata unknown, transcript ends at 58:00 before 2 min of music; output is 60:00
+  assert.equal(durationLabel(3_480_000, 0, "complete", "3600", null), "1:00:00");
+});
