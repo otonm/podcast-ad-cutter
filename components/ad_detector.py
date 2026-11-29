@@ -33,6 +33,39 @@ class _ContextWindowExceededError(Exception):
 
 _COMPLETION_RESERVE_TOKENS = 512
 
+# Each detection call covers this much transcript; consecutive windows overlap by
+# _OVERLAP_MS, which must exceed the longest ad break so every break lies wholly
+# inside at least one window.
+_WINDOW_MS = 600_000
+_OVERLAP_MS = 180_000
+
+
+def _make_windows(
+    segments: list[TranscriptionSegment], window_ms: int, overlap_ms: int
+) -> list[range]:
+    """Split time-ordered segments into overlapping windows of segment indices.
+
+    A segment belongs to a window when its start falls in ``[t, t + window_ms)``.
+    ``t`` advances by ``window_ms - overlap_ms`` and jumps over gaps in which no
+    segment starts, so no window is empty; windowing stops at the window that
+    holds the last segment.
+    """
+    windows: list[range] = []
+    t = 0
+    first = 0
+    while first < len(segments):
+        t = max(t, segments[first].start_ms)
+        stop = first
+        while stop < len(segments) and segments[stop].start_ms < t + window_ms:
+            stop += 1
+        windows.append(range(first, stop))
+        if stop == len(segments):
+            break
+        t += window_ms - overlap_ms
+        while segments[first].start_ms < t:
+            first += 1
+    return windows
+
 _SYSTEM_PROMPT_TEMPLATE: str = """You are an expert audio editor and detector of advertisements in podcast transcripts.
 Your job is to identify existing advertisement segments in podcast transcripts for later removal or replacement.
 

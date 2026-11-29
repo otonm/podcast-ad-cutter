@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 from collections.abc import Generator
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import litellm
 import pytest
 
-from components.ad_detector import AdDetector
+from components.ad_detector import AdDetector, _make_windows
 from models.ad_detection import AdDetectionCost, AdSegmentDetection
 from models.topic import TopicExtraction
 from models.transcription import TranscriptionSegment
@@ -889,3 +890,55 @@ async def test_ad_detector_user_reasoning_effort_survives_reasoning_downgrade() 
     ):
         await det.detect("ep-1", _SEGMENTS, _TOPIC)
     assert mock_call.call_args.kwargs["reasoning_effort"] == "low"
+
+
+# ---------------------------------------------------------------------------
+# Windowing
+# ---------------------------------------------------------------------------
+
+def _seg(start_ms: int, end_ms: int, text: str = "x") -> TranscriptionSegment:
+    return TranscriptionSegment(guid="ep-1", start_ms=start_ms, end_ms=end_ms, text=text)
+
+
+def _minute_segments(n: int) -> list[TranscriptionSegment]:
+    return [_seg(i * 60_000, (i + 1) * 60_000, f"seg {i}") for i in range(n)]
+
+
+def test_make_windows_empty_transcript() -> None:
+    assert _make_windows([], 600_000, 180_000) == []
+
+
+def test_make_windows_shorter_than_one_window() -> None:
+    assert _make_windows(_minute_segments(9), 600_000, 180_000) == [range(9)]
+
+
+def test_make_windows_25_minutes() -> None:
+    # windows start at 0, 7, 14, 21 min; the 21-min window reaches the last segment (24)
+    assert _make_windows(_minute_segments(25), 600_000, 180_000) == [
+        range(10), range(7, 17), range(14, 24), range(21, 25)]
+
+
+def test_make_windows_no_redundant_tail_window() -> None:
+    # 10 one-minute segments fit exactly in the first window: no second call
+    assert _make_windows(_minute_segments(10), 600_000, 180_000) == [range(10)]
+
+
+def test_make_windows_segment_longer_than_window() -> None:
+    # segment 1 runs 60 s -> 1000 s; window 2 is [420 s, 1020 s) and holds only segment 2
+    segs = [_seg(0, 60_000), _seg(60_000, 1_000_000), _seg(1_000_000, 1_060_000)]
+    assert _make_windows(segs, 600_000, 180_000) == [range(2), range(2, 3)]
+
+
+def test_make_windows_skips_gap_without_empty_window() -> None:
+    # nothing starts between 2 min and 30 min: no empty window is produced
+    segs = [_seg(0, 60_000), _seg(60_000, 120_000), _seg(1_800_000, 1_860_000)]
+    assert _make_windows(segs, 600_000, 180_000) == [range(2), range(2, 3)]
+
+
+@pytest.mark.parametrize("n", [1, 11, 17, 60, 137])
+def test_make_windows_covers_every_index_and_overlaps(n: int) -> None:
+    windows = _make_windows(_minute_segments(n), 600_000, 180_000)
+    assert sorted({i for w in windows for i in w}) == list(range(n))
+    for prev, nxt in itertools.pairwise(windows):
+        assert nxt.start > prev.start
+        assert nxt.start < prev.stop  # consecutive windows overlap
