@@ -515,7 +515,10 @@ class AdDetector:
                 windows_total += 1
                 continue
             clipped = [
-                replace(d, indices=inside) for d in detections if (inside := [i for i in d.indices if i in window])
+                replace(d, indices=inside)
+                for d in detections
+                # only real ints: 5.0 and True also pass `in range`
+                if (inside := [i for i in d.indices if type(i) is int and i in window])
             ]
             found.extend(clipped)
             windows_done += 1

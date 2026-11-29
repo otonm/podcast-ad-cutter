@@ -1202,3 +1202,14 @@ async def test_prompt_too_large_reports_no_cost() -> None:
     ):
         await det.detect("ep-1", _minute_segments(25), _TOPIC)
     assert exc_info.value.cost == 0.0
+
+
+async def test_non_integer_indices_are_dropped() -> None:
+    """5.0 and true pass `in range(...)` in Python; only real ints may become segment indices."""
+    reply = json.dumps({"ads": [
+        {"indices": [5.0, True, "5", None, 6, 7], "confidence": 0.9, "sponsor": "", "ad_topic": ""},
+        {"indices": [2.0, "3"], "confidence": 0.9, "sponsor": "", "ad_topic": ""},
+    ]})
+    (_, detections, _), _ = await _detect(_minute_segments(9), {0: [reply]})
+    assert [d.indices for d in detections] == [[6, 7]]
+    assert all(type(i) is int for d in detections for i in d.indices)
