@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 _SILENCE_NOISE_DB = -35
 _SILENCE_MIN_S = 0.2
 
-_START_RE = re.compile(r"silence_start:\s*(-?[\d.]+)")
-_END_RE = re.compile(r"silence_end:\s*([\d.]+)")
+_START_RE = re.compile(r"silence_start:\s*(-?[\d.]+(?:[eE][-+]?\d+)?)")
+_END_RE = re.compile(r"silence_end:\s*([\d.]+(?:[eE][-+]?\d+)?)")
 
 
 def _parse_silences(stderr: str, duration_s: float) -> list[tuple[int, int]]:

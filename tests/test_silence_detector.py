@@ -76,3 +76,14 @@ async def test_detect_real_ffmpeg_finds_inserted_silence(tmp_path: Path) -> None
     assert len(spans) == 1
     assert spans[0][0] == pytest.approx(5000, abs=30)
     assert spans[0][1] == pytest.approx(6000, abs=30)
+
+
+def test_parse_silences_reads_exponent_notation() -> None:
+    """ffmpeg 5.1 (the Docker image's apt ffmpeg) prints times with %.6g, e.g. 2.26757e-05."""
+    stderr = (
+        "[silencedetect @ 0x1] silence_start: 2.26757e-05\n"
+        "[silencedetect @ 0x1] silence_end: 0.4 | silence_duration: 0.399977\n"
+        "[silencedetect @ 0x1] silence_start: 1.2e+03\n"
+        "[silencedetect @ 0x1] silence_end: 1.2005E+03 | silence_duration: 0.5\n"
+    )
+    assert _parse_silences(stderr, 3600.0) == [(0, 400), (1_200_000, 1_200_500)]
