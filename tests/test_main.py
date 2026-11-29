@@ -209,6 +209,19 @@ class TestRotateLogs:
 
 
 class TestParseArgs:
+    @pytest.mark.parametrize("argv", [
+        ["--output", "x"],
+        ["--min-confidence", "0.5"],
+        ["--force-ai-detection"],
+    ])
+    def test_removed_flags_are_rejected(self, argv: list[str]) -> None:
+        """These flags were never applied; passing one must fail loudly, not be ignored."""
+        with pytest.MonkeyPatch().context() as mp:
+            mp.setattr(sys, "argv", ["main.py", *argv])
+            with pytest.raises(SystemExit) as exc_info:
+                parse_args()
+        assert exc_info.value.code == 2
+
     def test_debug_short_flag(self) -> None:
         with pytest.MonkeyPatch().context() as mp:
             mp.setattr(sys, "argv", ["main.py", "-d"])

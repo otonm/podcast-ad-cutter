@@ -115,9 +115,6 @@ Only the key for the provider(s) you actually use needs to be set.
 ```
 --config PATH           Config file path (default: config.yaml)
 --feed NAME             Process only the named feed (exact title match)
---output PATH           Override output directory (currently not applied)
---min-confidence FLOAT  Override ad_detection.min_confidence (currently not applied)
---force-ai-detection    Force LLM ad detection even when a cached result exists (currently not applied)
 --debug                 Enable debug-level console logging
 --log-to-file           Write logs to a timestamped file in logs/
 --serve                 Start the HTTP API server instead of running the pipeline
@@ -164,7 +161,6 @@ The container supports two modes:
 | `APP_HOST` | API server bind host (default: `0.0.0.0`); must include loopback for scheduled runs in server mode |
 | `APP_PORT` | API server bind port (default: `8080`) |
 | `APP_FEED` | Process only this feed title |
-| `APP_MIN_CONFIDENCE` | Override min confidence threshold (currently not applied) |
 | `APP_LOG_TO_FILE` | Set to `true` to write log files |
 | `APP_DEBUG` | Set to `true` for debug logging |
 

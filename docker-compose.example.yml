@@ -45,8 +45,6 @@ services:
 
       # Optional CLI overrides (leave empty to use config.yaml defaults)
       APP_FEED: ""                  # process only this feed by its title; empty = all feeds
-      APP_MIN_CONFIDENCE: ""        # float 0.0–1.0, overrides ad_detection.min_confidence
-      APP_FORCE_AI_DETECTION: ""    # set to "true" to force AI-based ad detection
       APP_LOG_TO_FILE: ""           # set to "true" to write timestamped logs to /logs
       APP_DEBUG: ""                 # set to "true" for debug-level logging
 

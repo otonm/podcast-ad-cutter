@@ -34,21 +34,6 @@ def parse_args() -> argparse.Namespace:
         help="Process only this feed by name",
     )
     parser.add_argument(
-        "--output",
-        type=Path,
-        help="Override output directory",
-    )
-    parser.add_argument(
-        "--min-confidence",
-        type=float,
-        help="Override minimum confidence threshold (0.0-1.0)",
-    )
-    parser.add_argument(
-        "--force-ai-detection",
-        action="store_true",
-        help="Force using AI-based ad detection",
-    )
-    parser.add_argument(
         "-d",
         "--debug",
         action="store_true",
