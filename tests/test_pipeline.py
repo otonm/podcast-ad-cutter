@@ -3965,3 +3965,26 @@ async def test_silence_detection_failure_warning_names_ffmpeg_reason(
 
     warning = next(r.message for r in caplog.records if "silence detection failed" in r.message)
     assert "Invalid data found when processing input" in warning
+
+
+async def test_changed_redownload_is_caught_before_detecting_on_the_stale_transcript() -> None:
+    """A changed re-download is detected before cached results are used.
+
+    Transcript and topic are cached but detection is not (e.g. it failed last run) and the raw
+    audio is gone: the re-download must be checked first, so detection runs once, on new audio.
+    """
+    config, ep, parsed = _branch_config(MagicMock())
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in _PATCHES]
+        _wire_branch_mocks(
+            *mocks, episodes=[ep], parsed=parsed,
+            transcribed_guids={"ep-1"}, extracted_guids={"ep-1"},
+            stored_metadata=[_meta(60.0)],
+        )
+        mocks[9].return_value.probe = AsyncMock(return_value=_meta(75.0))
+        await Pipeline(config).run()
+
+    mocks[4].return_value.reset_episode.assert_awaited_once_with("ep-1", from_stage="transcribe")
+    mocks[8].return_value.download.assert_awaited_once()
+    mocks[11].return_value.transcribe.assert_awaited_once()
+    mocks[15].return_value.detect.assert_awaited_once()

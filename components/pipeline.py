@@ -493,6 +493,7 @@ class Pipeline:
         │ Guard│ Condition                        │ Action                                     │
         ├──────┼──────────────────────────────────┼────────────────────────────────────────────┤
         │  1   │ Output file exists on disk       │ Update URL in DB → return                  │
+        │  1b  │ Transcript/ads cached, no audio  │ Re-download; reset if audio differs → cont.│
         │  2   │ Ad detection result in DB        │ Parse cuts, export → return                │
         │  3   │ Topic extracted                  │ Run ad detection → continue                │
         │  4   │ Transcript exists                │ Extract topic    → continue                │
@@ -552,6 +553,41 @@ class Pipeline:
                     await self._record_output(stores, feed.title, episode.guid, existing_audio, new_url)
                     return "skipped"
 
+                # ── Guard 1b: cached transcript or ads, no audio → re-download, verify ─
+                # Cached transcripts and ad detections only fit the audio they were made from;
+                # dynamically inserted ads make each download differ. Checked before any guard
+                # uses them, so nothing is detected or cut against another download.
+                if raw_path is None and (
+                    episode.guid in stores.transcribed_guids or episode.guid in stores.ad_detected_guids
+                ):
+                    logger.info(f"Episode '{episode.guid}': no cached audio; re-downloading")
+                    download_url = (
+                        fresh_urls.get(episode.guid)
+                        or episode.source_url
+                        or episode.url
+                    )
+                    self._emit_stage(episode.guid, "download", "started", feed_slug)
+                    raw_path = await self._episode_downloader.download(
+                        episode.guid, download_url, on_progress=_on_dl_progress
+                    )
+                    meta = await self._audio_prober.probe(episode.guid, raw_path)
+                    self._emit_stage(episode.guid, "download", "completed", feed_slug)
+                    if meta is None:
+                        msg = f"Episode '{episode.guid}': expected audio metadata but got None"
+                        raise RuntimeError(msg)
+                    stored = await stores.audio_metadata.get_all_for_guids([episode.guid])
+                    if not stored or abs(stored[0].duration - meta.duration) > _SAME_AUDIO_TOLERANCE_S:
+                        logger.warning(
+                            f"Episode '{episode.guid}': re-downloaded audio is {meta.duration:.1f}s, "
+                            f"transcribed audio was "
+                            f"{f'{stored[0].duration:.1f}s' if stored else 'unknown'}; re-transcribing"
+                        )
+                        await stores.episode.reset_episode(episode.guid, from_stage="transcribe")
+                        stores.transcribed_guids.discard(episode.guid)
+                        stores.extracted_guids.discard(episode.guid)
+                        stores.ad_detected_guids.discard(episode.guid)
+                    continue
+
                 # ── Guard 2: ad detection result cached → export audio ─────────
                 if episode.guid in stores.ad_detected_guids:
                     ad_segments = await stores.ad.get_segments_for_guid(episode.guid)
@@ -569,42 +605,6 @@ class Pipeline:
                         if ad_segments
                         else []
                     )
-
-                    # Audio may not be on disk if detection was cached from a previous run.
-                    redownloaded = raw_path is None
-                    if redownloaded:
-                        logger.info(f"Episode '{episode.guid}': no cached audio; re-downloading")
-                        download_url = (
-                            fresh_urls.get(episode.guid)
-                            or episode.source_url
-                            or episode.url
-                        )
-                        self._emit_stage(episode.guid, "download", "started", feed_slug)
-                        raw_path = await self._episode_downloader.download(
-                            episode.guid, download_url, on_progress=_on_dl_progress
-                        )
-                        meta = await self._audio_prober.probe(episode.guid, raw_path)
-                        self._emit_stage(episode.guid, "download", "completed", feed_slug)
-
-                    if meta is None:
-                        msg = f"Episode '{episode.guid}': expected audio metadata but got None"
-                        raise RuntimeError(msg)
-
-                    # A re-download can be different audio (dynamically inserted ads vary per
-                    # download); the cached timestamps only fit the audio that was transcribed.
-                    if redownloaded:
-                        stored = await stores.audio_metadata.get_all_for_guids([episode.guid])
-                        if not stored or abs(stored[0].duration - meta.duration) > _SAME_AUDIO_TOLERANCE_S:
-                            logger.warning(
-                                f"Episode '{episode.guid}': re-downloaded audio is {meta.duration:.1f}s, "
-                                f"transcribed audio was "
-                                f"{f'{stored[0].duration:.1f}s' if stored else 'unknown'}; re-transcribing"
-                            )
-                            await stores.episode.reset_episode(episode.guid, from_stage="transcribe")
-                            stores.transcribed_guids.discard(episode.guid)
-                            stores.extracted_guids.discard(episode.guid)
-                            stores.ad_detected_guids.discard(episode.guid)
-                            continue
 
                     if cut_ranges:
                         # Move cut edges into nearby pauses; an optimisation, never fatal.
