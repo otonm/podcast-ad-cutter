@@ -771,3 +771,36 @@ async def test_update_episode_url_without_duration_keeps_source_duration(
         result = await store.get_episodes_for_feed("My Podcast", limit=10)
 
     assert next(e for e in result if e.guid == "guid-1").duration == "01:00:00"
+
+
+async def test_save_episodes_restores_source_duration_after_full_reset(
+    db_path: Path, episodes: list[Episode]
+) -> None:
+    """The next feed save after a full reset brings back the source duration.
+
+    A reprocess from 'download' points the episode back at the source audio, so it must not
+    keep advertising the old output's length.
+    """
+    async with Database(db_path) as db:
+        store = EpisodeStore(db.conn)
+        await store.save_episodes("My Podcast", episodes)
+        await store.update_episode_url("guid-1", "https://local/p.mp3", 100, duration="3245")
+        await store.reset_episode("guid-1", from_stage="download")
+        await store.save_episodes("My Podcast", episodes)
+        result = await store.get_episodes_for_feed("My Podcast", limit=10)
+
+    ep1 = next(e for e in result if e.guid == "guid-1")
+    assert (ep1.url, ep1.duration) == (episodes[0].url, "01:00:00")
+
+
+async def test_save_episodes_keeps_output_duration_of_processed_episode(
+    db_path: Path, episodes: list[Episode]
+) -> None:
+    async with Database(db_path) as db:
+        store = EpisodeStore(db.conn)
+        await store.save_episodes("My Podcast", episodes)
+        await store.update_episode_url("guid-1", "https://local/p.mp3", 100, duration="3245")
+        await store.save_episodes("My Podcast", episodes)
+        result = await store.get_episodes_for_feed("My Podcast", limit=10)
+
+    assert next(e for e in result if e.guid == "guid-1").duration == "3245"

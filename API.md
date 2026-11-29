@@ -612,7 +612,7 @@ Filters combine with AND. Results are ordered by `pubdate DESC` (episodes with n
 
 `feed_slug` is a computed field not stored in the DB (derived from `podcast` title).
 
-`duration` is the `itunes:duration` string published in the feed. Until an output file exists it is the source feed's value (any iTunes format, e.g. `"01:00:00"`); once the episode is complete it is the output file's length in whole seconds (e.g. `"3245"`), so it reflects removed ads. A reprocess does not restore the source value: the last output's length stays until the episode is processed again.
+`duration` is the `itunes:duration` string published in the feed. Until an output file exists it is the source feed's value (any iTunes format, e.g. `"01:00:00"`); once the episode is complete it is the output file's length in whole seconds (e.g. `"3245"`), so it reflects removed ads. After a full reprocess (stage `download`) the source value returns with the next run.
 
 **Error responses:**
 

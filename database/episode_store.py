@@ -90,7 +90,9 @@ class EpisodeStore:
         """Insert episodes, silently skipping any duplicate GUIDs.
 
         Existing rows are left unchanged — this preserves any URL that was
-        previously updated by :meth:`update_episode_url`.
+        previously updated by :meth:`update_episode_url` — except that an episode
+        still (or again, after a full reset) served from its source URL takes the
+        feed's duration, so it never advertises an earlier output's length.
 
         Args:
             podcast: The feed's config title, stored in the podcast column.
@@ -136,6 +138,10 @@ class EpisodeStore:
             "source_url) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
+        )
+        await self._conn.executemany(
+            "UPDATE episodes SET duration = ? WHERE guid = ? AND url = source_url",
+            [(ep.duration, ep.guid) for ep in episodes],
         )
         await self._conn.commit()
         logger.info(
