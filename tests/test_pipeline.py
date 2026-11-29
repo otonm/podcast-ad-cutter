@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -3849,3 +3850,48 @@ async def test_ad_detection_receives_episode_title_and_description() -> None:
     mocks[15].return_value.detect.assert_awaited_once_with(
         "ep-1", ANY, ANY, episode_title="My Episode", description="Sponsored by Acme.",
     )
+
+
+async def test_windowed_detection_stores_global_times() -> None:
+    """Real AdDetector over a 25-minute transcript keeps episode-wide segment times.
+
+    An ad found in the third window is stored with the times of segments 14-16.
+    """
+    segments = [
+        TranscriptionSegment(guid="ep-1", start_ms=i * 60_000, end_ms=(i + 1) * 60_000, text=f"seg {i}")
+        for i in range(25)
+    ]
+
+    async def fake_completion(**kwargs: object) -> MagicMock:
+        user = next(m["content"] for m in kwargs["messages"] if m["role"] == "user")  # type: ignore[union-attr]
+        ads = [{"indices": [14, 15, 16], "confidence": 0.9, "sponsor": "Acme", "ad_topic": "promo"}]
+        response = MagicMock()
+        response.choices[0].message.content = json.dumps(
+            {"ads": ads if user.startswith("Segments 14-23 ") else []}
+        )
+        response.choices[0].finish_reason = "stop"
+        response._hidden_params = {"response_cost": 0.001}
+        return response
+
+    config, ep, parsed = _branch_config(MagicMock())
+    config.app.models.ad_detection.context_window = None
+    config.app.models.ad_detection.params = {}
+    detector_free = [p for p in _PATCHES if p != "components.pipeline.AdDetector"]
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch(p)) for p in detector_free]
+        mocks.insert(15, MagicMock())  # _wire_branch_mocks still wants an AdDetector slot
+        stack.enter_context(patch("components.ad_detector.litellm.supports_reasoning", return_value=False))
+        stack.enter_context(patch(
+            "components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake_completion)
+        ))
+        _wire_branch_mocks(
+            *mocks, episodes=[ep], parsed=parsed,
+            transcribed_guids={"ep-1"}, extracted_guids={"ep-1"},
+        )
+        mocks[5].return_value.get_segments_for_guid = AsyncMock(return_value=segments)
+        await Pipeline(config).run()
+
+    mocks[12].return_value.save_segments.assert_awaited_once_with("ep-1", [AdSegment(
+        guid="ep-1", start_ms=840_000, end_ms=1_020_000, confidence=0.9,
+        sponsor="Acme", ad_topic="promo", indices=[14, 15, 16],
+    )])

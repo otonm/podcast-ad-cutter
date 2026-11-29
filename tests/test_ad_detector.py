@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import re
 from collections.abc import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,6 +23,10 @@ _SEGMENTS = [
     TranscriptionSegment(guid="ep-1", start_ms=4500, end_ms=18000, text="Today's sponsor is Acme."),
     TranscriptionSegment(guid="ep-1", start_ms=18000, end_ms=35000, text="Use code PODCAST for 20% off."),
     TranscriptionSegment(guid="ep-1", start_ms=35000, end_ms=42000, text="Let's talk about AI today."),
+    TranscriptionSegment(guid="ep-1", start_ms=42000, end_ms=50000, text="Quick break."),
+    TranscriptionSegment(guid="ep-1", start_ms=50000, end_ms=58000, text="Acme makes great widgets."),
+    TranscriptionSegment(guid="ep-1", start_ms=58000, end_ms=66000, text="Visit acme.com today."),
+    TranscriptionSegment(guid="ep-1", start_ms=66000, end_ms=74000, text="Back to AI."),
 ]
 
 _TOPIC = TopicExtraction(
@@ -413,18 +418,6 @@ async def test_detect_api_failure_on_retry_raises_ad_detection_error(detector: A
     assert "ep-1" in exc_info.value.message
 
 
-async def test_truncate_segments_when_over_budget() -> None:
-    det = _make_detector(context_window=8192)
-    mock_resp = _make_response()
-    with (
-        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(return_value=mock_resp)),
-        patch(
-            "components.ad_detector.litellm.token_counter",
-            return_value=999999,
-        ),
-    ):
-        _, detections, _ = await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    assert isinstance(detections, list)
 
 
 async def test_cost_handles_type_error_in_float_conversion(detector: AdDetector) -> None:
@@ -713,9 +706,8 @@ async def test_log_detection_summary_logs_non_ad_indices(
         await detector.detect("ep-1", _SEGMENTS, _TOPIC)
     non_ad_logs = [r.message for r in caplog.records if "Non-ad segment" in r.message]
     assert len(non_ad_logs) == 1
-    # _SEGMENTS has 4 segments (0-3); detection covers [1,2] → non-ad are [0, 3]
-    assert "0" in non_ad_logs[0]
-    assert "3" in non_ad_logs[0]
+    # _SEGMENTS has 8 segments (0-7); detection covers [1,2]
+    assert non_ad_logs[0].endswith("[0, 3, 4, 5, 6, 7]")
 
 
 # ---------------------------------------------------------------------------
@@ -741,16 +733,6 @@ async def test_no_truncation_when_context_window_not_set() -> None:
     mock_counter.assert_not_called()
 
 
-async def test_truncation_applied_when_context_window_set() -> None:
-    """When context_window is set, token_counter is called to measure and truncate."""
-    det = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk", context_window=100)
-    mock_resp = _make_response()
-    with (
-        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(return_value=mock_resp)),
-        patch("components.ad_detector.litellm.token_counter", return_value=999999) as mock_counter,
-    ):
-        await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    mock_counter.assert_called()
 
 
 # ---------------------------------------------------------------------------
@@ -765,100 +747,14 @@ def _make_context_window_error() -> litellm.ContextWindowExceededError:
     )
 
 
-async def test_context_window_error_triggers_truncation_and_retry() -> None:
-    """ContextWindowExceededError causes lazy limit resolution, truncation, and retry."""
-    det = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk")
-    cw_err = _make_context_window_error()
-    good_resp = _make_response(content=_VALID_DETECTIONS)
-    model_info = {"max_input_tokens": 4096, "max_tokens": 4096}
-    with (
-        patch(
-            "components.ad_detector.litellm.acompletion",
-            new=AsyncMock(side_effect=[cw_err, good_resp]),
-        ) as mock_call,
-        patch("components.ad_detector.litellm.get_model_info", return_value=model_info),
-        patch("components.ad_detector.litellm.token_counter", return_value=100),
-    ):
-        _, detections, _ = await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    assert mock_call.await_count == 2
-    assert len(detections) == 2
 
 
-async def test_context_window_error_resets_messages_from_scratch() -> None:
-    """After ContextWindowExceededError, retry uses clean 2-message history (no accumulated retries)."""
-    det = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk")
-    cw_err = _make_context_window_error()
-    good_resp = _make_response(content=_VALID_DETECTIONS)
-    model_info = {"max_input_tokens": 4096, "max_tokens": 4096}
-    with (
-        patch(
-            "components.ad_detector.litellm.acompletion",
-            new=AsyncMock(side_effect=[cw_err, good_resp]),
-        ) as mock_call,
-        patch("components.ad_detector.litellm.get_model_info", return_value=model_info),
-        patch("components.ad_detector.litellm.token_counter", return_value=100),
-    ):
-        await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    retry_msgs = mock_call.call_args_list[1].kwargs["messages"]
-    assert len(retry_msgs) == 2
-    assert retry_msgs[0]["role"] == "system"
-    assert retry_msgs[1]["role"] == "user"
 
 
-async def test_context_window_error_falls_back_to_8192_when_model_info_unavailable() -> None:
-    """When model info is unavailable after a context window error, falls back to 8192 tokens."""
-    det = AdDetector(provider="openai", model="unknown-model", api_key="sk")
-    cw_err = _make_context_window_error()
-    good_resp = _make_response(content=_VALID_DETECTIONS)
-    with (
-        patch(
-            "components.ad_detector.litellm.acompletion",
-            new=AsyncMock(side_effect=[cw_err, good_resp]),
-        ) as mock_call,
-        patch("components.ad_detector.litellm.get_model_info", side_effect=Exception("not found")),
-        patch("components.ad_detector.litellm.token_counter", return_value=100),
-    ):
-        _, detections, _ = await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    assert mock_call.await_count == 2
-    assert len(detections) == 2
 
 
-async def test_context_window_error_counts_as_retry_attempt() -> None:
-    """ContextWindowExceededError consumes a retry slot; exhausting retries raises AdDetectionError."""
-    det = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk", max_retries=2)
-    cw_err = _make_context_window_error()
-    bad_resp = _make_response(content="not json")
-    model_info = {"max_input_tokens": 4096, "max_tokens": 4096}
-    with (
-        patch(
-            "components.ad_detector.litellm.acompletion",
-            new=AsyncMock(side_effect=[cw_err, bad_resp]),
-        ) as mock_call,
-        patch("components.ad_detector.litellm.get_model_info", return_value=model_info),
-        patch("components.ad_detector.litellm.token_counter", return_value=100),
-        pytest.raises(AdDetectionError),
-    ):
-        await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    assert mock_call.await_count == 2
 
 
-async def test_context_window_error_on_last_attempt_raises() -> None:
-    """When every attempt raises ContextWindowExceededError, AdDetectionError is raised."""
-    det = AdDetector(provider="openai", model="gpt-4o-mini", api_key="sk", max_retries=2)
-    cw_err = _make_context_window_error()
-    model_info = {"max_input_tokens": 4096, "max_tokens": 4096}
-    with (
-        patch(
-            "components.ad_detector.litellm.acompletion",
-            new=AsyncMock(side_effect=[cw_err, cw_err]),
-        ) as mock_call,
-        patch("components.ad_detector.litellm.get_model_info", return_value=model_info),
-        patch("components.ad_detector.litellm.token_counter", return_value=100),
-        pytest.raises(AdDetectionError) as exc_info,
-    ):
-        await det.detect("ep-1", _SEGMENTS, _TOPIC)
-    assert mock_call.await_count == 2
-    assert "ep-1" in exc_info.value.message
 
 
 # ---------------------------------------------------------------------------
@@ -982,3 +878,164 @@ def test_merge_does_not_mutate_inputs() -> None:
     first, second = _d([1, 2], 0.5), _d([2, 3], 0.9)
     _merge_detections([first, second])
     assert (first.indices, second.indices) == ([1, 2], [2, 3])
+
+
+
+# ---------------------------------------------------------------------------
+# Windowed detect()
+# ---------------------------------------------------------------------------
+
+def _sent_indices(messages: list[dict[str, str]]) -> list[int]:
+    """Segment indices in a call's window (its first user message)."""
+    window = next(m["content"] for m in messages if m["role"] == "user")
+    return [int(i) for i in re.findall(r"^\[(\d+)\]\[", window, re.MULTILINE)]
+
+
+def _ads(*index_lists: list[int]) -> str:
+    return json.dumps({"ads": [
+        {"indices": idx, "confidence": 0.9, "sponsor": "Acme", "ad_topic": "promo"} for idx in index_lists
+    ]})
+
+
+def _scripted(script: dict[int, list[object]] | None = None, cost: float = 0.002):
+    """acompletion fake answering by the first segment index of the call's window.
+
+    Each script entry is a queue of replies (JSON text or an exception to raise);
+    windows without a script, or with an exhausted queue, get no ads.
+    Returns (fake, calls) where calls lists the sent indices of every call.
+    """
+    queues = {k: list(v) for k, v in (script or {}).items()}
+    calls: list[list[int]] = []
+
+    async def fake(**kwargs: object) -> MagicMock:
+        sent = _sent_indices(kwargs["messages"])  # type: ignore[arg-type]
+        calls.append(sent)
+        queue = queues.get(sent[0]) if sent else None
+        reply = queue.pop(0) if queue else _EMPTY_DETECTIONS
+        if isinstance(reply, Exception):
+            raise reply
+        return _make_response(content=reply, response_cost=cost)  # type: ignore[arg-type]
+
+    return fake, calls
+
+
+async def _detect(segments, script=None, detector=None, **patches):  # noqa: ANN001, ANN202
+    fake, calls = _scripted(script)
+    with patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)):
+        result = await (detector or _make_detector()).detect("ep-1", segments, _TOPIC)
+    return result, calls
+
+
+async def test_detect_short_transcript_makes_one_call_with_all_segments() -> None:
+    _, calls = await _detect(_SEGMENTS)
+    assert calls == [list(range(8))]
+
+
+async def test_detect_long_transcript_one_call_per_window() -> None:
+    _, calls = await _detect(_minute_segments(25))
+    assert calls == [list(range(10)), list(range(7, 17)), list(range(14, 24)), list(range(21, 25))]
+
+
+@pytest.mark.parametrize("n", [11, 60, 137])
+async def test_detect_every_segment_is_sent_at_least_once(n: int) -> None:
+    _, calls = await _detect(_minute_segments(n))
+    assert sorted({i for c in calls for i in c}) == list(range(n))
+
+
+async def test_detect_window_header_names_range_and_time() -> None:
+    fake, _ = _scripted()
+    with patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)) as mock_call:
+        await _make_detector().detect("ep-1", _minute_segments(25), _TOPIC)
+    user = next(m["content"] for m in mock_call.call_args_list[1].kwargs["messages"] if m["role"] == "user")
+    assert user.startswith("Segments 7-16 of 25 (7:00-17:00 of the episode):")
+
+
+async def test_detect_merges_ad_straddling_window_boundary() -> None:
+    (_, detections, _), _ = await _detect(_minute_segments(25), {0: [_ads([8, 9])], 7: [_ads([8, 9, 10, 11])]})
+    assert [d.indices for d in detections] == [[8, 9, 10, 11]]
+
+
+async def test_detect_clips_indices_outside_window() -> None:
+    (_, detections, _), _ = await _detect(_minute_segments(25), {0: [_ads([8, 9, 10], [30, 31])]})
+    assert [d.indices for d in detections] == [[8, 9]]
+
+
+async def test_detect_cost_sums_all_windows() -> None:
+    (_, _, cost), calls = await _detect(_minute_segments(25))
+    assert len(calls) == 4
+    assert cost.cost == pytest.approx(0.008)
+
+
+async def test_detect_retry_is_scoped_to_failing_window() -> None:
+    (_, detections, cost), calls = await _detect(_minute_segments(25), {7: ["not json", _ads([10, 11])]})
+    assert [c[0] for c in calls] == [0, 7, 7, 14, 21]
+    assert [d.indices for d in detections] == [[10, 11]]
+    assert cost.cost == pytest.approx(0.010)
+
+
+async def test_detect_raises_when_any_window_fails() -> None:
+    with pytest.raises(AdDetectionError) as exc_info:
+        await _detect(_minute_segments(25), {0: [_ads([2, 3])], 14: ["not json"] * 3})
+    assert "ep-1" in exc_info.value.message
+
+
+async def test_detect_empty_transcript_makes_no_call() -> None:
+    (guid, detections, cost), calls = await _detect([])
+    assert (guid, detections, cost.cost, calls) == ("ep-1", [], 0.0, [])
+
+
+async def test_context_overflow_splits_window_instead_of_truncating() -> None:
+    calls: list[list[int]] = []
+
+    async def fake(**kwargs: object) -> MagicMock:
+        sent = _sent_indices(kwargs["messages"])  # type: ignore[arg-type]
+        calls.append(sent)
+        if len(sent) > 6:
+            raise _make_context_window_error()
+        return _make_response(content=_EMPTY_DETECTIONS)
+
+    with patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)):
+        _, detections, _ = await _make_detector().detect("ep-1", _minute_segments(25), _TOPIC)
+    answered = [c for c in calls if len(c) <= 6]
+    assert sorted({i for c in answered for i in c}) == list(range(25))
+    assert detections == []
+
+
+async def test_context_overflow_split_still_finds_ad_across_halves() -> None:
+    """An ad cut in two by a split is reported by both halves and merged back."""
+    async def fake(**kwargs: object) -> MagicMock:
+        sent = _sent_indices(kwargs["messages"])  # type: ignore[arg-type]
+        if len(sent) > 6:
+            raise _make_context_window_error()
+        return _make_response(content=_ads([i for i in sent if 3 <= i <= 7]) if 3 in sent or 7 in sent
+                              else _EMPTY_DETECTIONS)
+
+    with patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)):
+        _, detections, _ = await _make_detector().detect("ep-1", _minute_segments(9), _TOPIC)
+    assert [d.indices for d in detections] == [[3, 4, 5, 6, 7]]
+
+
+async def test_context_window_config_pre_splits_windows() -> None:
+    det = _make_detector(context_window=1000)  # budget 1000 - 512 = 488 tokens → at most 2 segments
+
+    def tokens(model: str, messages: list[dict[str, str]]) -> int:  # noqa: ARG001
+        return 200 * len(_sent_indices(messages))
+
+    fake, calls = _scripted()
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        patch("components.ad_detector.litellm.token_counter", side_effect=tokens),
+    ):
+        await det.detect("ep-1", _minute_segments(25), _TOPIC)
+    assert max(len(c) for c in calls) <= 2
+    assert sorted({i for c in calls for i in c}) == list(range(25))
+
+
+async def test_context_overflow_on_single_segment_raises() -> None:
+    fake, _ = _scripted({0: [_make_context_window_error()] * 5})
+    with (
+        patch("components.ad_detector.litellm.acompletion", new=AsyncMock(side_effect=fake)),
+        pytest.raises(AdDetectionError) as exc_info,
+    ):
+        await _make_detector().detect("ep-1", _minute_segments(1), _TOPIC)
+    assert "ep-1" in exc_info.value.message

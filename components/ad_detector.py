@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import litellm
@@ -65,6 +66,25 @@ def _make_windows(
         while segments[first].start_ms < t:
             first += 1
     return windows
+
+
+def _split_window(window: range) -> list[range]:
+    """Halve a window by index.
+
+    Halves of three or more segments share the middle one, so an ad cut by the
+    split is reported on both sides and merged back.
+    """
+    mid = window.start + len(window) // 2
+    shared = 1 if len(window) > 2 else 0  # noqa: PLR2004
+    return [range(window.start, mid + shared), range(mid, window.stop)]
+
+
+def _describe(window: range) -> str:
+    return f"{window.start}-{window.stop - 1}"
+
+
+def _format_ms(ms: int) -> str:
+    return f"{ms // 60_000}:{ms // 1000 % 60:02d}"
 
 
 def _merge_detections(detections: list[AdSegmentDetection]) -> list[AdSegmentDetection]:
@@ -155,6 +175,10 @@ Return **every** non-contiguous occurrence separately, even if the wording is id
 You will receive transcript segments in the format: [index][start_ms][end_ms] text.
 Return ALL consecutive segment indices that belong to each ad block as a list.
 The included timestamps will be then used in code to determine the length of the ad.
+
+Long episodes are sent in overlapping parts. Each part starts with a header naming its segment range
+and its time in the episode; indices are episode-wide. If an ad is cut off at the start or end of a
+part, report the indices of the part of it that you can see.
 
 ## Output format
 
@@ -254,23 +278,6 @@ class AdDetector:
                 f"Model '{self._model_id}' does not support reasoning; reasoning will be disabled"
             )
 
-    def _get_context_window_limit(self) -> int:
-        """Return the model's max input token count, falling back to 8192.
-
-        Called lazily only when a ContextWindowExceededError occurs.
-        """
-        try:
-            info = litellm.get_model_info(self._model_id)
-            limit = info.get("max_input_tokens") or info.get("max_tokens")
-            if limit:
-                logger.debug(f"Model {self._model_id} context window is {limit} tokens")
-                return int(limit)
-        except Exception as exc:  # noqa: BLE001 — litellm raises various errors for unknown models
-            logger.warning(
-                f"Could not retrieve model info for {self._model_id} ({exc}), defaulting context window to 16384 tokens"
-            )
-        return 16384
-
     def _build_system_prompt(
         self, topic_extraction: TopicExtraction | None, episode_title: str | None, description: str | None
     ) -> str:
@@ -282,36 +289,32 @@ class AdDetector:
             title=episode_title or "unknown", description=description or "(none)",
         )
 
-    def _format_segments(self, segments: list[TranscriptionSegment]) -> str:
-        return "\n".join(
-            f"[{i}][{s.start_ms}][{s.end_ms}] {s.text}"
-            for i, s in enumerate(segments)
+    @staticmethod
+    def _format_window(segments: list[TranscriptionSegment], window: range) -> str:
+        """User message for one window: a header, then its segments with episode-wide indices."""
+        lines = "\n".join(
+            f"[{i}][{segments[i].start_ms}][{segments[i].end_ms}] {segments[i].text}" for i in window
+        )
+        return (
+            f"Segments {window.start}-{window.stop - 1} of {len(segments)} "
+            f"({_format_ms(segments[window.start].start_ms)}-{_format_ms(segments[window.stop - 1].end_ms)} "
+            f"of the episode):\n\n{lines}"
         )
 
-    def _build_messages(
-        self,
-        system_prompt: str,
-        formatted_segments: str,
-    ) -> list[dict[str, str]]:
+    @staticmethod
+    def _build_messages(system_prompt: str, user_content: str) -> list[dict[str, str]]:
         return [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Segments:\n\n{formatted_segments}"},
+            {"role": "user", "content": user_content},
         ]
 
-    def _truncate_segments(self, formatted_segments: str, system_prompt: str, limit: int) -> str:
-        """Trim the formatted segments so the full prompt fits within ``limit`` tokens."""
-        budget = limit - _COMPLETION_RESERVE_TOKENS
-        messages = self._build_messages(system_prompt, formatted_segments)
-        token_count = litellm.token_counter(model=self._model_id, messages=messages)
-        if token_count <= budget:
-            return formatted_segments
-        ratio = budget / token_count
-        trimmed = formatted_segments[: int(len(formatted_segments) * ratio)]
-        logger.warning(
-            f"Segment list truncated from ~{token_count} to ~{budget} tokens "
-            f"for model {self._model_id}"
-        )
-        return trimmed
+    def _fits_context(self, system_prompt: str, user_content: str) -> bool:
+        """Whether the prompt fits the configured ``context_window`` (always true when unset)."""
+        if self._context_window is None:
+            return True
+        messages = self._build_messages(system_prompt, user_content)
+        tokens = litellm.token_counter(model=self._model_id, messages=messages)
+        return tokens <= self._context_window - _COMPLETION_RESERVE_TOKENS
 
     def _log_llm_reasoning(self, response: litellm.ModelResponse, guid: str) -> None:
         reasoning = extract_llm_reasoning(response)
@@ -400,7 +403,7 @@ class AdDetector:
             ))
         return detections
 
-    async def detect(  # noqa: PLR0912, PLR0915, C901
+    async def detect(
         self,
         guid: str,
         segments: list[TranscriptionSegment],
@@ -411,9 +414,15 @@ class AdDetector:
     ) -> AdDetectionResult:
         """Detect advertisement segments in one episode's transcript.
 
+        The transcript is sent in overlapping time windows (see :func:`_make_windows`),
+        one call after another.  Each window's answer is clipped to its own indices and
+        detections covering the same segments are merged.  A window that does not fit
+        the model's context is split in two, never truncated.  Detection is
+        all-or-nothing: if any window fails, nothing is returned.
+
         Args:
             guid: Episode GUID — used in error messages and result objects.
-            segments: All transcription segments for this episode.
+            segments: All transcription segments for this episode, ordered by start.
             topic_extraction: Episode context (show, hosts, topic) to help
                 the LLM distinguish ads from content.  Pass ``None`` if not
                 yet available.
@@ -421,11 +430,12 @@ class AdDetector:
             description: Episode show notes; often list the episode's sponsors.
 
         Returns:
-            ``(guid, list[AdSegmentDetection], AdDetectionCost)``.
+            ``(guid, list[AdSegmentDetection], AdDetectionCost)`` with episode-wide indices.
 
         Raises:
             AdDetectionError: On any litellm/API failure or malformed JSON
-                after all retries are exhausted.
+                after all retries are exhausted in any window, or when a single
+                segment does not fit the model's context.
 
         """
         logger.debug(
@@ -433,12 +443,51 @@ class AdDetector:
             f"topic={'set' if topic_extraction else 'unset'}"
         )
         system_prompt = self._build_system_prompt(topic_extraction, episode_title, description)
-        formatted_original = self._format_segments(segments)
-        if self._context_window is not None:
-            formatted = self._truncate_segments(formatted_original, system_prompt, self._context_window)
+        pending = _make_windows(segments, _WINDOW_MS, _OVERLAP_MS)
+        found: list[AdSegmentDetection] = []
+        total_cost = 0.0
+        while pending:
+            window = pending.pop(0)
+            user_content = self._format_window(segments, window)
+            if len(window) > 1 and not self._fits_context(system_prompt, user_content):
+                logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeds context_window, splitting")
+                pending[:0] = _split_window(window)
+                continue
+            try:
+                detections, cost = await self._detect_window(guid, system_prompt, user_content)
+            except _ContextWindowExceededError as exc:
+                if len(window) == 1:
+                    msg = f"Context window exceeded for '{guid}' by a single segment ({window.start})"
+                    logger.error(f"Skipping ad detection for '{guid}': {msg}")
+                    raise AdDetectionError(msg) from exc
+                logger.warning(f"Ad detection '{guid}': window {_describe(window)} exceeded the context, splitting")
+                pending[:0] = _split_window(window)
+                continue
+            total_cost += cost
+            for d in detections:
+                inside = [i for i in d.indices if i in window]
+                if inside:
+                    found.append(replace(d, indices=inside))
+
+        merged = _merge_detections(found)
+        self._log_detection_summary(guid, segments, merged)
+        if merged:
+            logger.info(f"Detected {len(merged)} ad segment(s) for '{guid}'")
         else:
-            formatted = formatted_original
-        messages = self._build_messages(system_prompt, formatted)
+            logger.info(f"No ads detected for '{guid}'")
+        return (guid, merged, AdDetectionCost(provider=self._provider, model=self._model, cost=total_cost))
+
+    async def _detect_window(
+        self, guid: str, system_prompt: str, user_content: str
+    ) -> tuple[list[AdSegmentDetection], float]:
+        """Run one window through the LLM with the retry policy; return (detections, cost).
+
+        Raises:
+            _ContextWindowExceededError: The window does not fit the model's context (not retried).
+            AdDetectionError: On any other API failure, or when retries are exhausted.
+
+        """
+        messages = self._build_messages(system_prompt, user_content)
         total_cost = 0.0
         use_schema = True
         use_reasoning = self._reasoning_supported
@@ -451,17 +500,6 @@ class AdDetector:
                     guid, messages, use_schema=use_schema, use_reasoning=use_reasoning
                 )
                 self._log_llm_reasoning(response, guid)
-            except _ContextWindowExceededError as exc:
-                if attempt == self._max_retries - 1:
-                    msg = f"Context window exceeded for '{guid}' after {self._max_retries} attempts"
-                    logger.error(f"Skipping ad detection for '{guid}': {msg}")
-                    raise AdDetectionError(msg) from exc
-                limit = self._get_context_window_limit()
-                formatted = self._truncate_segments(formatted_original, system_prompt, limit)
-                messages = self._build_messages(system_prompt, formatted)
-                use_schema = True
-                single_index_retry_done = False
-                continue
             except _JsonValidateFailedError as exc:
                 if attempt == self._max_retries - 1:
                     msg = f"JSON schema validation failed for '{guid}' after {self._max_retries} attempts"
@@ -492,7 +530,6 @@ class AdDetector:
 
             try:
                 detections = self._parse_response(content, guid)
-                self._log_detection_summary(guid, segments, detections)
             except (json.JSONDecodeError, KeyError, TypeError) as exc:
                 if attempt == self._max_retries - 1:
                     msg = f"Failed to parse LLM response for '{guid}' after {self._max_retries} attempts: {exc!r}"
@@ -528,16 +565,7 @@ class AdDetector:
                 use_schema = False
                 continue
 
-            cost_record = AdDetectionCost(
-                provider=self._provider,
-                model=self._model,
-                cost=total_cost,
-            )
-            if detections:
-                logger.info(f"Detected {len(detections)} ad segment(s) for '{guid}'")
-            else:
-                logger.info(f"No ads detected for '{guid}'")
-            return (guid, detections, cost_record)
+            return detections, total_cost
 
         msg = f"Ad detection failed for '{guid}': exhausted retries"  # pragma: no cover
         raise AdDetectionError(msg)  # pragma: no cover
