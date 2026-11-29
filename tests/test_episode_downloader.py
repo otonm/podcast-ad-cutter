@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 from yarl import URL as _URL
 
 from components.episode_downloader import _DEFAULT_HEADERS, EpisodeDownloader
+from utils.filenames import cache_stem
 
 # A redirect target whose query string contains percent-encoded characters that
 # yarl would normalize away if the URL were parsed without encoded=True.
@@ -467,3 +468,18 @@ async def test_download_writes_to_part_file_until_complete(cache_dir: Path) -> N
     assert all(names == [f"{GUID}.mp3.part"] for names in seen)
     assert sorted(p.name for p in cache_dir.iterdir()) == [f"{GUID}.mp3"]
     assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("guid", ["tag:soundcloud,2010:tracks/123", "../../escaped", "https://example.com/?p=1"])
+async def test_download_of_unsafe_guid_lands_in_cache_dir(tmp_path: Path, guid: str) -> None:
+    """GUIDs with '/', '..' or ':' used to fail (missing subfolder) or write outside the cache."""
+    cache_dir = tmp_path / "deep" / "cache"
+    d = EpisodeDownloader(cache_dir=cache_dir, max_retries=0, retry_delay=0.0)
+    with aioresponses() as m:
+        m.get(URL, status=200, body=AUDIO_DATA, headers={"Content-Type": "audio/mpeg"})
+        path = await d.download(guid, URL)
+
+    assert path == cache_dir / f"{cache_stem(guid)}.mp3"
+    assert path.read_bytes() == AUDIO_DATA
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()) == [
+        f"deep/cache/{cache_stem(guid)}.mp3"]

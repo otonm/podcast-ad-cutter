@@ -8,7 +8,6 @@ import sys
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import PurePath
 from typing import TYPE_CHECKING
 
 from slugify import slugify
@@ -44,6 +43,7 @@ from models.ad_detection import AdDetectionCost, AdSegment
 from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, PublisherInput
 from utils.episode_log import close_episode_log, open_episode_log, rotate_episode_logs
 from utils.exceptions import AdDetectionError, AudioProbeError, FfmpegError
+from utils.filenames import cache_stem
 
 if TYPE_CHECKING:
     import asyncio
@@ -70,15 +70,14 @@ def _same_audio(transcribed_s: float | None, probed_s: float) -> bool:
 
 
 def _cached_raw_audio(cache_dir: Path, guid: str) -> Path | None:
-    """Return the downloader's ``{guid}.{ext}`` in ``cache_dir``, or None.
+    """Return the downloader's ``{stem}.{ext}`` in ``cache_dir`` (stem = ``cache_stem(guid)``), or None.
 
-    Derived files (``{guid}.mono.m4a``, ``{guid}.chunk0001.mono.m4a``) and unfinished
-    downloads (``{guid}.mp3.part``) have more than one suffix after the GUID and are
-    ignored; glob metacharacters in the GUID match literally.
+    Derived files (``{stem}.mono.m4a``, ``{stem}.chunk0001.mono.m4a``) and unfinished
+    downloads (``{stem}.mp3.part``) have more than one suffix after the stem and are ignored.
     """
-    name = PurePath(guid).name
-    for path in cache_dir.glob(glob.escape(guid) + ".*"):
-        rest = path.name[len(name) + 1:]
+    stem = cache_stem(guid)
+    for path in cache_dir.glob(glob.escape(stem) + ".*"):
+        rest = path.name[len(stem) + 1:]
         if rest and "." not in rest:
             return path
     return None

@@ -11,6 +11,8 @@ from pathlib import Path  # noqa: TC003
 import aiohttp
 from yarl import URL
 
+from utils.filenames import cache_stem
+
 logger = logging.getLogger(__name__)
 
 _MAX_REDIRECTS = 10
@@ -229,7 +231,7 @@ class EpisodeDownloader:
         response: aiohttp.ClientResponse,
         on_progress: ProgressCallback | None,
     ) -> Path:
-        """Write the response body to ``{cache_dir}/{guid}.{ext}`` and return the path."""
+        """Write the response body to ``{cache_dir}/{cache_stem(guid)}.{ext}`` and return the path."""
         ext = _CONTENT_TYPE_TO_EXT.get(response.content_type)
         if ext is None:
             logger.warning(
@@ -238,7 +240,7 @@ class EpisodeDownloader:
             )
             ext = "mp3"
 
-        output_path = self._cache_dir / f"{guid}.{ext}"
+        output_path = self._cache_dir / f"{cache_stem(guid)}.{ext}"
         # Write {guid}.{ext}.part and rename when complete: a hard kill mid-download never
         # leaves a truncated file under the name the pipeline reuses as cached audio.
         part_path = output_path.with_name(output_path.name + ".part")

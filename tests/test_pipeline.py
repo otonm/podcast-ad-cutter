@@ -21,6 +21,7 @@ from models.feed import AudioMetadata, Episode, FeedParseInput, ParsedFeed, Publ
 from models.topic import TopicExtraction, TopicExtractionCost
 from models.transcription import Transcription, TranscriptionCost, TranscriptionSegment
 from utils.exceptions import AdDetectionError, AudioProbeError, FfmpegError, TranscriptionError
+from utils.filenames import cache_stem
 
 
 @pytest.fixture(autouse=True)
@@ -4071,21 +4072,23 @@ async def test_guard1_ignores_partial_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("guid", "files", "want"), [
-    ("ep-1", ["ep-1.mp3"], "ep-1.mp3"),
-    ("ep-1", ["ep-1.mono.m4a"], None),                       # preprocessed copy, not the download
-    ("ep-1", ["ep-1.chunk0001.mono.m4a"], None),             # transcription chunk
-    ("ep-1", ["ep-1.mp3.part"], None),                       # unfinished download
+    # "{s}" stands for cache_stem(guid), the name the downloader gives the file
+    ("ep-1", ["{s}.mp3"], "{s}.mp3"),
+    ("ep-1", ["{s}.mono.m4a"], None),                        # preprocessed copy, not the download
+    ("ep-1", ["{s}.chunk0001.mono.m4a"], None),              # transcription chunk
+    ("ep-1", ["{s}.mp3.part"], None),                        # unfinished download
     ("ep-1", ["ep-10.mp3", "ep-1x.mp3"], None),              # other episodes
-    ("a?b", ["a?b.mp3", "axb.mp3"], "a?b.mp3"),              # glob metacharacters are literal
-    ("x[1]", ["x[1].mp3", "x1.mp3"], "x[1].mp3"),
-    ("ep.42", ["ep.42.m4a", "ep.42.mono.m4a"], "ep.42.m4a"),  # dots in the GUID
-    ("*", ["*.mp3", "anything.mp3"], "*.mp3"),
+    ("ep.42", ["{s}.m4a", "{s}.mono.m4a"], "{s}.m4a"),       # dots in the GUID
+    ("a?b", ["{s}.mp3", "axb.mp3", "a?b.mp3"], "{s}.mp3"),   # unsafe GUIDs use their safe name
+    ("tag:soundcloud,2010:tracks/1", ["{s}.mp3"], "{s}.mp3"),
+    ("../../escaped", ["{s}.mp3"], "{s}.mp3"),
 ])
 def test_cached_raw_audio(tmp_path: Path, guid: str, files: list[str], want: str | None) -> None:
+    stem = cache_stem(guid)
     for name in files:
-        (tmp_path / name).write_bytes(b"x")
+        (tmp_path / name.format(s=stem)).write_bytes(b"x")
     found = _cached_raw_audio(tmp_path, guid)
-    assert (found.name if found else None) == want
+    assert (found.name if found else None) == (want.format(s=stem) if want else None)
 
 
 async def _run_with_cached_audio(

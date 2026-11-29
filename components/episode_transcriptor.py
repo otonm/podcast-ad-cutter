@@ -12,6 +12,7 @@ import litellm
 from models.transcription import Transcription, TranscriptionCost, TranscriptionSegment
 from utils.exceptions import TranscriptionError
 from utils.ffmpeg import Ffmpeg
+from utils.filenames import cache_stem
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class EpisodeTranscriptor:
         )
 
         chunk_paths = [
-            (path.parent / f"{guid}.chunk{i:04d}.mono.m4a", i * _CHUNK_DURATION_SECS)
+            (path.parent / f"{cache_stem(guid)}.chunk{i:04d}.mono.m4a", i * _CHUNK_DURATION_SECS)
             for i in range(num_chunks)
         ]
 

@@ -10,6 +10,7 @@ import pytest
 
 from components.audio_preprocessor import AudioPreprocessor
 from utils.exceptions import FfmpegError
+from utils.filenames import cache_stem
 
 GUID = "ep-abc123"
 INPUT_PATH = Path("/cache/ep-abc123.mp3")
@@ -221,3 +222,15 @@ async def test_preprocess_logs_debug_on_success(
             await preprocessor.preprocess(GUID, INPUT_PATH, DURATION)
 
     assert any(GUID in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("guid", ["tag:soundcloud,2010:tracks/123", "../../config/config"])
+async def test_preprocess_output_stays_in_cache_dir_for_unsafe_guid(cache_dir: Path, guid: str) -> None:
+    """A GUID is someone else's string: it must never pick the folder the file is written to."""
+    with patch("components.audio_preprocessor.Ffmpeg") as mock_cls:
+        mock_cls.return_value.run = AsyncMock(return_value=None)
+        result = await AudioPreprocessor(cache_dir).preprocess(guid, INPUT_PATH, DURATION)
+
+    assert result.parent == cache_dir
+    assert result.name == f"{cache_stem(guid)}.mono.m4a"
+    assert mock_cls.return_value.run.await_args.args[0][-1] == str(result)

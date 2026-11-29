@@ -79,6 +79,7 @@ api/
     events.py               # GET /api/v1/events (SSE)
     logs.py                 # GET /api/v1/logs, /logs/{path}, /logs/{path}/tail
 utils/
+  filenames.py              # cache_stem: filesystem-safe cache file names from feed GUIDs
   ffmpeg.py                 # Thin async wrapper around ffmpeg/ffprobe subprocesses
   llm.py                    # litellm cost computation and response helpers
   episode_log.py            # Per-episode log handler management
@@ -183,7 +184,7 @@ Because an existing output file short-circuits the state machine, the API remove
 
 | Stage | Component | What it does |
 |---|---|---|
-| Download | `EpisodeDownloader` | Streams audio from the enclosure URL to `cache_dir/{guid}.{ext}` (via a `.part` file renamed when complete, so a killed download never looks finished). Follows up to 10 redirects. Uses `User-Agent: curl/7.88.1` for CDN compatibility. |
+| Download | `EpisodeDownloader` | Streams audio from the enclosure URL to `cache_dir/{stem}.{ext}` (`utils/filenames.py:cache_stem`: the GUID itself when it is a plain file name, else its safe characters plus a short hash — GUIDs come from the feed and may hold `/`, `:` or `../`; the same stem names the preprocessed and chunk files) (via a `.part` file renamed when complete, so a killed download never looks finished). Follows up to 10 redirects. Uses `User-Agent: curl/7.88.1` for CDN compatibility. |
 | Probe | `AudioProber` | Runs `ffprobe -v quiet -print_format json -show_streams` to read codec, channels, duration, bitrate. |
 | Preprocess | `AudioPreprocessor` | Re-encodes to mono AAC at 32 kbps via ffmpeg. This is the format sent to the STT model. |
 | Transcribe | `EpisodeTranscriptor` | Calls `litellm.atranscription` with `response_format=verbose_json`. Long files are chunked at ~98 min to stay under the 25 MB Groq limit. Results stored in `transcriptions` + `transcription_segments`. |

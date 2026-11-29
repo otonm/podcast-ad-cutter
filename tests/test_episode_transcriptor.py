@@ -11,6 +11,7 @@ import pytest
 from components.episode_transcriptor import EpisodeTranscriptor, _noop
 from models.transcription import Transcription, TranscriptionCost, TranscriptionSegment
 from utils.exceptions import TranscriptionError
+from utils.filenames import cache_stem
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -591,3 +592,30 @@ async def test_transcriptor_passes_params(audio_file: Path) -> None:
         await tr.transcribe("ep-1", audio_file)
     assert mock_call.call_args.kwargs["language"] == "de"
     assert mock_call.call_args.kwargs["model"] == "groq/whisper"
+
+
+async def test_chunk_files_stay_beside_the_audio_for_unsafe_guid(
+    transcriptor: EpisodeTranscriptor, large_audio: Path
+) -> None:
+    written: list[Path] = []
+
+    async def fake_run(args: list[str], on_progress: object = None, duration: float = 0.0) -> None:  # noqa: ARG001
+        from pathlib import Path as _Path
+        written.append(_Path(args[-1]))
+        _Path(args[-1]).write_bytes(b"chunk data")
+
+    guid = "../tag:soundcloud,2010:tracks/123"
+    with (
+        patch("components.episode_transcriptor._GROQ_MAX_BYTES", _SMALL_LIMIT),
+        patch("components.episode_transcriptor._CHUNK_DURATION_SECS", _SMALL_CHUNK_SECS),
+        patch("components.episode_transcriptor._AUDIO_BITRATE_BYTES_PER_SEC", _SMALL_BITRATE),
+        patch("components.episode_transcriptor.Ffmpeg") as mock_ffmpeg_cls,
+        patch("components.episode_transcriptor.litellm.atranscription",
+              new=AsyncMock(return_value=_make_response(segments=[]))),
+    ):
+        mock_ffmpeg_cls.return_value.run = AsyncMock(side_effect=fake_run)
+        await transcriptor.transcribe(guid, large_audio)
+
+    stem = cache_stem(guid)
+    assert [p.name for p in written] == [f"{stem}.chunk0000.mono.m4a", f"{stem}.chunk0001.mono.m4a"]
+    assert all(p.parent == large_audio.parent for p in written)

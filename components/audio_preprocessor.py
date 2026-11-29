@@ -8,6 +8,7 @@ from pathlib import Path  # noqa: TC003
 
 from utils.exceptions import FfmpegError
 from utils.ffmpeg import Ffmpeg
+from utils.filenames import cache_stem
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ class AudioPreprocessor:
 
         ffmpeg -i <input> -ac 1 -c:a aac -b:a 32k -map_metadata -1 -y <output>
 
-    The output path is ``cache_dir / "{guid}.mono.m4a"``.
+    The output path is ``cache_dir / "{cache_stem(guid)}.mono.m4a"``.
 
     This class has no dependency on the config module.  The caller (Pipeline)
     is responsible for supplying the triples and the cache path.
@@ -60,7 +61,7 @@ class AudioPreprocessor:
 
         """
         self._cache_dir.mkdir(parents=True, exist_ok=True)
-        output_path = self._cache_dir / f"{guid}.mono.m4a"
+        output_path = self._cache_dir / f"{cache_stem(guid)}.mono.m4a"
 
         async def _wrap(pct: float) -> None:
             if on_progress:
