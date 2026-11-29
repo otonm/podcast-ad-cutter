@@ -274,9 +274,9 @@ The pipeline holds one write connection (`Database`) open for the full duration 
 
 ## Docker Architecture
 
-The container image (based on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`) includes:
+The container image (based on `ghcr.io/astral-sh/uv:python3.12-trixie-slim`, Debian 13) includes:
 - Python 3.12 + all Python dependencies (installed via `uv sync --frozen`)
-- `ffmpeg` (via apt)
+- `ffmpeg` 7.1 (via apt; the version the real-ffmpeg tests run against)
 - `supercronic` — a cron runner designed for containers; replaces system cron
 - `gosu` — for privilege drop from root to the `app` user after volume ownership is fixed
 
